@@ -1,0 +1,11 @@
+.lin/
+*.exe
+*.out
+*.dll
+*.so
+*.dylib
+*.a
+*.lib
+*.o
+*.obj
+node_modules/

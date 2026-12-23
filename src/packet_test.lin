@@ -1,0 +1,493 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun RepeatStrPkt(s: String, n: I64) -> String {
+	let sb = StringBuilder.WithCapacity(s.Len() * n)
+	var i: I64 = 0
+	for i < n {
+		sb.Append(s)
+		i += 1
+	}
+	sb.Build()
+}
+
+fun BytesEqPkt(a: List[U8], b: List[U8]) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var i: I64 = 0
+	for i < a.Len() {
+		if a[i] != b[i] { return false }
+		i += 1
+	}
+	true
+}
+
+fun AttsEqPkt(a: List[List[U8]], b: List[List[U8]]) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var i: I64 = 0
+	for i < a.Len() {
+		if !BytesEqPkt(a[i], b[i]) { return false }
+		i += 1
+	}
+	true
+}
+
+fun IoPktEq(a: IoValue, b: IoValue) -> Bool {
+	match a {
+		.Null => {
+			match b {
+				.Null => true
+				_ => false
+			}
+		}
+		.Bool(x) => {
+			match b {
+				.Bool(y) => x == y
+				_ => false
+			}
+		}
+		.Int(x) => {
+			match b {
+				.Int(y) => x == y
+				_ => false
+			}
+		}
+		.Float(x) => {
+			match b {
+				.Float(y) => x == y
+				_ => false
+			}
+		}
+		.Str(x) => {
+			match b {
+				.Str(y) => x == y
+				_ => false
+			}
+		}
+		.Binary(x) => {
+			match b {
+				.Binary(y) => BytesEqPkt(x, y)
+				_ => false
+			}
+		}
+		.Arr(xs) => {
+			match b {
+				.Arr(ys) => {
+					if xs.Len() != ys.Len() { return false }
+					var i: I64 = 0
+					for i < xs.Len() {
+						if !IoPktEq(xs[i], ys[i]) { return false }
+						i += 1
+					}
+					true
+				}
+				_ => false
+			}
+		}
+		.Obj(xs) => {
+			match b {
+				.Obj(ys) => {
+					if xs.Len() != ys.Len() { return false }
+					var i: I64 = 0
+					for i < xs.Len() {
+						var found = false
+						var j: I64 = 0
+						for j < ys.Len() {
+							if ys[j].key == xs[i].key {
+								if !IoPktEq(xs[i].val, ys[j].val) { return false }
+								found = true
+								break
+							}
+							j += 1
+						}
+						if !found { return false }
+						i += 1
+					}
+					true
+				}
+				_ => false
+			}
+		}
+	}
+}
+
+fun ListV(items: List[IoValue]) -> IoValue {
+	IoValue.Arr(items)
+}
+
+fun ObjV(entries: List[IoEntry]) -> IoValue {
+	IoValue.Obj(entries)
+}
+
+fun StrEntry(k: String, v: IoValue) -> IoEntry {
+	IoEntry{ key: k; val: v }
+}
+
+fun EncodeOkPkt(t: ^testing.Test, p: SioPacket) -> struct(String, List[List[U8]]) {
+	match EncodeSioPacket(p) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("encode failed: " + e.ToString())
+			.("", [])
+		}
+	}
+}
+
+fun AssertEncode(t: ^testing.Test, p: SioPacket, text: String, atts: List[List[U8]], what: String) {
+	let enc = EncodeOkPkt(t, p)
+	t.Equal(enc.0, text)
+	t.Assert(AttsEqPkt(enc.1, atts), what + ": attachments mismatch")
+}
+
+fun DecodeOkPkt(t: ^testing.Test, text: String, atts: List[List[U8]], maxAtt: I64, maxDepth: I64, what: String) -> SioPacket {
+	match DecodeSioPacket(text, atts, maxAtt, maxDepth) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail(what + " decode failed: " + e.ToString())
+			SioPacket{
+				kind: .Disconnect
+				nsp: "/"
+				ackId: .None
+				data: IoValue.Null
+			}
+		}
+	}
+}
+
+fun ExpectDecodeErr(t: ^testing.Test, text: String, atts: List[List[U8]], maxAtt: I64, maxDepth: I64, what: String) {
+	match DecodeSioPacket(text, atts, maxAtt, maxDepth) {
+		.Ok(_) => t.Fail("expected decode error for " + what)
+		.Err(e) => {
+			let okKind = e.kind == .BadPacket || e.kind == .BadJson
+			t.Assert(okKind, what + ": kind must be BadPacket or BadJson")
+		}
+	}
+}
+
+fun ExpectEncodeErr(t: ^testing.Test, p: SioPacket, what: String) {
+	match EncodeSioPacket(p) {
+		.Ok(_) => t.Fail("expected encode error for " + what)
+		.Err(e) => {
+			let okKind = e.kind == .BadPacket || e.kind == .BadJson || e.kind == .Limit || e.kind == .TooLarge
+			t.Assert(okKind, what + ": unexpected error kind")
+		}
+	}
+}
+
+@Test
+fun TestSioPacketEncodeGolden(t: ^testing.Test) {
+	let att0: List[U8] = [1, 2, 3]
+	let a0: List[U8] = [9, 8]
+	let a1: List[U8] = [7]
+	let noAtts: List[List[U8]] = []
+	let oneAtt0: List[List[U8]] = [att0]
+	let twoAtts: List[List[U8]] = [a0, a1]
+	let oneA0: List[List[U8]] = [a0]
+	let tokenObj = ObjV([StrEntry("token", IoValue.Str("123"))])
+	let sidObj = ObjV([StrEntry("sid", IoValue.Str("abc"))])
+	let msgObj = ObjV([StrEntry("message", IoValue.Str("Not authorized"))])
+
+	AssertEncode(t, SioPacket{
+		kind: .Connect
+		nsp: "/"
+		ackId: .None
+		data: IoValue.Null
+	}, "0", noAtts, "connect /")
+	AssertEncode(t, SioPacket{
+		kind: .Connect
+		nsp: "/admin"
+		ackId: .None
+		data: tokenObj
+	}, "0/admin,{\"token\":\"123\"}", noAtts, "connect admin")
+	AssertEncode(t, SioPacket{
+		kind: .Connect
+		nsp: "/"
+		ackId: .None
+		data: sidObj
+	}, "0{\"sid\":\"abc\"}", noAtts, "connect response")
+	AssertEncode(t, SioPacket{
+		kind: .Disconnect
+		nsp: "/"
+		ackId: .None
+		data: IoValue.Null
+	}, "1", noAtts, "disconnect /")
+	let foo: List[IoValue] = [IoValue.Str("foo")]
+	AssertEncode(t, SioPacket{
+		kind: .Event
+		nsp: "/"
+		ackId: .None
+		data: ListV(foo)
+	}, "2[\"foo\"]", noAtts, "event /")
+	let bar: List[IoValue] = [IoValue.Str("bar")]
+	AssertEncode(t, SioPacket{
+		kind: .Event
+		nsp: "/admin"
+		ackId: .None
+		data: ListV(bar)
+	}, "2/admin,[\"bar\"]", noAtts, "event admin")
+	let testBin: List[IoValue] = [IoValue.Str("test"), IoValue.Binary(att0)]
+	AssertEncode(t, SioPacket{
+		kind: .BinaryEvent
+		nsp: "/admin"
+		ackId: .Some(13u64)
+		data: ListV(testBin)
+	}, "51-/admin,13[\"test\",{\"_placeholder\":true,\"num\":0}]", oneAtt0, "binary event ack")
+	let ev1: List[IoValue] = [IoValue.Str("ev"), IoValue.Int(1)]
+	AssertEncode(t, SioPacket{
+		kind: .Event
+		nsp: "/"
+		ackId: .Some(1u64)
+		data: ListV(ev1)
+	}, "21[\"ev\",1]", noAtts, "event ack")
+	let okArgs: List[IoValue] = [IoValue.Str("ok")]
+	AssertEncode(t, SioPacket{
+		kind: .Ack
+		nsp: "/admin"
+		ackId: .Some(13u64)
+		data: ListV(okArgs)
+	}, "3/admin,13[\"ok\"]", noAtts, "ack admin")
+	let nums: List[IoValue] = [IoValue.Int(1), IoValue.Int(2)]
+	AssertEncode(t, SioPacket{
+		kind: .Ack
+		nsp: "/"
+		ackId: .Some(7u64)
+		data: ListV(nums)
+	}, "37[1,2]", noAtts, "ack /")
+	AssertEncode(t, SioPacket{
+		kind: .ConnectError
+		nsp: "/"
+		ackId: .None
+		data: msgObj
+	}, "4{\"message\":\"Not authorized\"}", noAtts, "connect error")
+	let bazBins: List[IoValue] = [IoValue.Str("baz"), IoValue.Binary(a0), IoValue.Binary(a1)]
+	AssertEncode(t, SioPacket{
+		kind: .BinaryEvent
+		nsp: "/admin"
+		ackId: .None
+		data: ListV(bazBins)
+	}, "52-/admin,[\"baz\",{\"_placeholder\":true,\"num\":0},{\"_placeholder\":true,\"num\":1}]", twoAtts, "binary event two")
+	let ackBin: List[IoValue] = [IoValue.Binary(a0)]
+	AssertEncode(t, SioPacket{
+		kind: .BinaryAck
+		nsp: "/"
+		ackId: .Some(3u64)
+		data: ListV(ackBin)
+	}, "61-3[{\"_placeholder\":true,\"num\":0}]", oneA0, "binary ack")
+	// Event + Binary auto-upgrades to BinaryEvent; Ack + Binary auto-upgrades to BinaryAck.
+	AssertEncode(t, SioPacket{
+		kind: .Event
+		nsp: "/"
+		ackId: .None
+		data: ListV(bazBins)
+	}, "52-[\"baz\",{\"_placeholder\":true,\"num\":0},{\"_placeholder\":true,\"num\":1}]", twoAtts, "event auto binary")
+	AssertEncode(t, SioPacket{
+		kind: .Ack
+		nsp: "/"
+		ackId: .Some(3u64)
+		data: ListV(ackBin)
+	}, "61-3[{\"_placeholder\":true,\"num\":0}]", oneA0, "ack auto binary")
+}
+
+@Test
+fun TestSioPacketDecodeGolden(t: ^testing.Test) {
+	let att0: List[U8] = [1, 2, 3]
+	let a0: List[U8] = [9, 8]
+	let a1: List[U8] = [7]
+	let noAtts: List[List[U8]] = []
+	let oneAtt0: List[List[U8]] = [att0]
+	let twoAtts: List[List[U8]] = [a0, a1]
+	let oneA0: List[List[U8]] = [a0]
+
+	let p0 = DecodeOkPkt(t, "0", noAtts, 32, 64, "connect /")
+	t.Assert(p0.kind == .Connect, "p0 kind")
+	t.Equal(p0.nsp, "/")
+	t.Assert(IoPktEq(p0.data, IoValue.Null), "p0 data")
+	let p1 = DecodeOkPkt(t, "0/admin,{\"token\":\"123\"}", noAtts, 32, 64, "connect admin")
+	t.Assert(p1.kind == .Connect, "p1 kind")
+	t.Equal(p1.nsp, "/admin")
+	let tokenExpected = ObjV([StrEntry("token", IoValue.Str("123"))])
+	t.Assert(IoPktEq(p1.data, tokenExpected), "p1 data")
+	let p2 = DecodeOkPkt(t, "0{\"sid\":\"abc\"}", noAtts, 32, 64, "connect response")
+	t.Assert(IoPktEq(p2.data, ObjV([StrEntry("sid", IoValue.Str("abc"))])), "p2 data")
+	let p3 = DecodeOkPkt(t, "1", noAtts, 32, 64, "disconnect")
+	t.Assert(p3.kind == .Disconnect, "p3 kind")
+	t.Assert(IoPktEq(p3.data, IoValue.Null), "p3 data")
+	let p4 = DecodeOkPkt(t, "2[\"foo\"]", noAtts, 32, 64, "event")
+	let foo: List[IoValue] = [IoValue.Str("foo")]
+	t.Assert(IoPktEq(p4.data, ListV(foo)), "p4 data")
+	let p5 = DecodeOkPkt(t, "2/admin,[\"bar\"]", noAtts, 32, 64, "event admin")
+	t.Equal(p5.nsp, "/admin")
+	let bar: List[IoValue] = [IoValue.Str("bar")]
+	t.Assert(IoPktEq(p5.data, ListV(bar)), "p5 data")
+	let p6 = DecodeOkPkt(t, "51-/admin,13[\"test\",{\"_placeholder\":true,\"num\":0}]", oneAtt0, 32, 64, "binary event ack")
+	t.Assert(p6.kind == .BinaryEvent, "p6 kind")
+	t.Equal(p6.nsp, "/admin")
+	match p6.ackId {
+		.Some(id) => t.Equal(id, 13u64)
+		.None => t.Fail("p6 ack id missing")
+	}
+	let testBin: List[IoValue] = [IoValue.Str("test"), IoValue.Binary(att0)]
+	t.Assert(IoPktEq(p6.data, ListV(testBin)), "p6 data")
+	let p7 = DecodeOkPkt(t, "21[\"ev\",1]", noAtts, 32, 64, "event ack")
+	match p7.ackId {
+		.Some(id) => t.Equal(id, 1u64)
+		.None => t.Fail("p7 ack id missing")
+	}
+	let ev1: List[IoValue] = [IoValue.Str("ev"), IoValue.Int(1)]
+	t.Assert(IoPktEq(p7.data, ListV(ev1)), "p7 data")
+	let p8 = DecodeOkPkt(t, "3/admin,13[\"ok\"]", noAtts, 32, 64, "ack admin")
+	t.Assert(p8.kind == .Ack, "p8 kind")
+	let okArgs: List[IoValue] = [IoValue.Str("ok")]
+	t.Assert(IoPktEq(p8.data, ListV(okArgs)), "p8 data")
+	let p9 = DecodeOkPkt(t, "37[1,2]", noAtts, 32, 64, "ack")
+	match p9.ackId {
+		.Some(id) => t.Equal(id, 7u64)
+		.None => t.Fail("p9 ack id missing")
+	}
+	let p10 = DecodeOkPkt(t, "4{\"message\":\"Not authorized\"}", noAtts, 32, 64, "connect error")
+	t.Assert(p10.kind == .ConnectError, "p10 kind")
+	let bazBins: List[IoValue] = [IoValue.Str("baz"), IoValue.Binary(a0), IoValue.Binary(a1)]
+	let p11 = DecodeOkPkt(t, "52-/admin,[\"baz\",{\"_placeholder\":true,\"num\":0},{\"_placeholder\":true,\"num\":1}]", twoAtts, 32, 64, "binary event two")
+	t.Assert(IoPktEq(p11.data, ListV(bazBins)), "p11 data")
+	let ackBin: List[IoValue] = [IoValue.Binary(a0)]
+	let p12 = DecodeOkPkt(t, "61-3[{\"_placeholder\":true,\"num\":0}]", oneA0, 32, 64, "binary ack")
+	t.Assert(IoPktEq(p12.data, ListV(ackBin)), "p12 data")
+	// Non-binary packet containing placeholder-shaped object keeps it as object.
+	let p13 = DecodeOkPkt(t, "2[\"x\",{\"_placeholder\":true,\"num\":0}]", noAtts, 32, 64, "non-binary placeholder kept")
+	let keptObj = ObjV([StrEntry("_placeholder", IoValue.Bool(true)), StrEntry("num", IoValue.Int(0))])
+	let kept: List[IoValue] = [IoValue.Str("x"), keptObj]
+	t.Assert(IoPktEq(p13.data, ListV(kept)), "p13 data")
+}
+
+@Test
+fun TestSioPacketRoundTrip(t: ^testing.Test) {
+	let a0: List[U8] = [9, 8]
+	let a1: List[U8] = [7, 6, 5, 4]
+	let att0: List[U8] = [1, 2, 3]
+	let packets: List[SioPacket] = []
+	let foo: List[IoValue] = [IoValue.Str("foo")]
+	packets.Push(SioPacket{
+		kind: .Event
+		nsp: "/"
+		ackId: .None
+		data: ListV(foo)
+	})
+	let nestedArrItems: List[IoValue] = [IoValue.Int(1), IoValue.Binary(a0), IoValue.Arr([IoValue.Binary(a1), IoValue.Str("z")])]
+	let nestedArr: List[IoValue] = [IoValue.Str("nested"), IoValue.Arr(nestedArrItems)]
+	packets.Push(SioPacket{
+		kind: .BinaryEvent
+		nsp: "/admin"
+		ackId: .Some(42u64)
+		data: ListV(nestedArr)
+	})
+	let nestedObjInner = ObjV([StrEntry("x", IoValue.Binary(a0)), StrEntry("y", IoValue.Str("v"))])
+	let nestedObjOuter = ObjV([StrEntry("a", nestedObjInner), StrEntry("b", IoValue.Binary(a1))])
+	let nestedObj: List[IoValue] = [IoValue.Str("obj"), nestedObjOuter]
+	packets.Push(SioPacket{
+		kind: .BinaryEvent
+		nsp: "/admin"
+		ackId: .None
+		data: ListV(nestedObj)
+	})
+	let ackArgs: List[IoValue] = [IoValue.Binary(att0), IoValue.Str("ok")]
+	packets.Push(SioPacket{
+		kind: .BinaryAck
+		nsp: "/"
+		ackId: .Some(5u64)
+		data: ListV(ackArgs)
+	})
+	var i: I64 = 0
+	for i < packets.Len() {
+		let enc = EncodeOkPkt(t, packets[i])
+		let decoded = DecodeOkPkt(t, enc.0, enc.1, 32, 64, "roundtrip " + i.ToString())
+		let enc2 = EncodeOkPkt(t, decoded)
+		let decoded2 = DecodeOkPkt(t, enc2.0, enc2.1, 32, 64, "roundtrip2 " + i.ToString())
+		t.Assert(IoPktEq(decoded.data, decoded2.data), "roundtrip data mismatch " + i.ToString())
+		t.Assert(decoded.kind == decoded2.kind, "roundtrip kind mismatch")
+		t.Equal(decoded.nsp, decoded2.nsp)
+		i += 1
+	}
+}
+
+@Test
+fun TestSioPacketRejects(t: ^testing.Test) {
+	let noAtts: List[List[U8]] = []
+	let oneAtt: List[List[U8]] = [[1, 2, 3]]
+	let twoAtts: List[List[U8]] = [[1], [2]]
+	ExpectDecodeErr(t, "", noAtts, 32, 64, "empty")
+	ExpectDecodeErr(t, "7[\"x\"]", noAtts, 32, 64, "unknown type")
+	ExpectDecodeErr(t, "51[\"x\"]", noAtts, 32, 64, "missing dash")
+	ExpectDecodeErr(t, "50-[\"x\"]", noAtts, 32, 64, "zero attachments")
+	ExpectDecodeErr(t, "5-[\"x\"]", noAtts, 32, 64, "missing count")
+	ExpectDecodeErr(t, "51-[\"x\",{\"_placeholder\":true,\"num\":1}]", oneAtt, 32, 64, "placeholder out of range")
+	ExpectDecodeErr(t, "51-[\"x\"]", oneAtt, 32, 64, "unused attachment")
+	ExpectDecodeErr(t, "51-[\"x\",{\"_placeholder\":true,\"num\":0}]", twoAtts, 32, 64, "attachment count mismatch")
+	ExpectDecodeErr(t, "2[\"x\"]x", noAtts, 32, 64, "trailing x")
+	ExpectDecodeErr(t, "2{\"a\":1}", noAtts, 32, 64, "event non-array")
+	ExpectDecodeErr(t, "2[]", noAtts, 32, 64, "event empty array")
+	ExpectDecodeErr(t, "2[1]", noAtts, 32, 64, "event non-string name")
+	ExpectDecodeErr(t, "2/ab,cd,[\"x\"]", noAtts, 32, 64, "nsp comma leftover")
+	ExpectDecodeErr(t, "3", noAtts, 32, 64, "ack without ack id")
+	ExpectDecodeErr(t, "0[1]", noAtts, 32, 64, "connect data non-object")
+	ExpectDecodeErr(t, "1{\"a\":1}", noAtts, 32, 64, "disconnect with data")
+	ExpectDecodeErr(t, "12", noAtts, 32, 64, "disconnect with ack id")
+	ExpectDecodeErr(t, "29007199254740992[\"x\"]", noAtts, 32, 64, "ack id > 2^53-1")
+	ExpectDecodeErr(t, "0/nsp," + "a" + ",{\"x\":1}", noAtts, 32, 64, "nsp too long")
+	// nsp length > 128
+	let nsp129 = "/" + RepeatStrPkt("a", 128)
+	ExpectDecodeErr(t, "0" + nsp129 + ",", noAtts, 32, 64, "nsp 129")
+	// 200 args are accepted at packet layer (core enforces maxArgs).
+	let sb = StringBuilder.WithCapacity(512)
+	sb.Append("2[\"big\"")
+	var i: I64 = 0
+	for i < 200 {
+		sb.Append(",1")
+		i += 1
+	}
+	sb.Append("]")
+	let manyArgs = sb.Build()
+	let pMany = DecodeOkPkt(t, manyArgs, noAtts, 32, 64, "many args packet layer")
+	t.Assert(pMany.kind == .Event, "many args kind")
+	// maxAttachments bound at decode
+	ExpectDecodeErr(t, "52-[\"x\",{\"_placeholder\":true,\"num\":0},{\"_placeholder\":true,\"num\":1}]", twoAtts, 0, 64, "maxAttachments 0")
+	// maxDepth bound from JSON parser
+	ExpectDecodeErr(t, "2[\"x\",[[[[1]]]]]", noAtts, 32, 2, "json depth exceeded")
+	// Binary in non-event payload rejected on encode
+	let badConn = SioPacket{
+		kind: .Connect
+		nsp: "/"
+		ackId: .None
+		data: ObjV([StrEntry("b", IoValue.Binary([1]))])
+	}
+	ExpectEncodeErr(t, badConn, "binary in connect")
+	ExpectEncodeErr(t, SioPacket{
+		kind: .Event
+		nsp: "/"
+		ackId: .None
+		data: ObjV([])
+	}, "event data obj")
+	ExpectEncodeErr(t, SioPacket{
+		kind: .Ack
+		nsp: "/"
+		ackId: .None
+		data: ListV([])
+	}, "ack without ack id")
+	ExpectEncodeErr(t, SioPacket{
+		kind: .Disconnect
+		nsp: "/"
+		ackId: .None
+		data: IoValue.Obj([])
+	}, "disconnect obj")
+	ExpectEncodeErr(t, SioPacket{
+		kind: .Connect
+		nsp: "/bad,x"
+		ackId: .None
+		data: IoValue.Null
+	}, "nsp comma")
+	ExpectEncodeErr(t, SioPacket{
+		kind: .BinaryEvent
+		nsp: "/"
+		ackId: .None
+		data: ListV([IoValue.Str("x")])
+	}, "binary event no attachments")
+}

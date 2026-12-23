@@ -1,0 +1,385 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.rand
+import std.testing
+
+fun RepeatStr(s: String, n: I64) -> String {
+	let sb = StringBuilder.WithCapacity(s.Len() * n)
+	var i: I64 = 0
+	for i < n {
+		sb.Append(s)
+		i += 1
+	}
+	sb.Build()
+}
+
+fun IoJsonEq(a: IoValue, b: IoValue) -> Bool {
+	match a {
+		.Null => {
+			match b {
+				.Null => true
+				_ => false
+			}
+		}
+		.Bool(x) => {
+			match b {
+				.Bool(y) => x == y
+				_ => false
+			}
+		}
+		.Int(x) => {
+			match b {
+				.Int(y) => x == y
+				_ => false
+			}
+		}
+		.Float(x) => {
+			match b {
+				.Float(y) => x == y
+				_ => false
+			}
+		}
+		.Str(x) => {
+			match b {
+				.Str(y) => x == y
+				_ => false
+			}
+		}
+		.Binary(x) => {
+			match b {
+				.Binary(y) => {
+					if x.Len() != y.Len() { return false }
+					var i: I64 = 0
+					for i < x.Len() {
+						if x[i] != y[i] { return false }
+						i += 1
+					}
+					true
+				}
+				_ => false
+			}
+		}
+		.Arr(xs) => {
+			match b {
+				.Arr(ys) => {
+					if xs.Len() != ys.Len() { return false }
+					var i: I64 = 0
+					for i < xs.Len() {
+						if !IoJsonEq(xs[i], ys[i]) { return false }
+						i += 1
+					}
+					true
+				}
+				_ => false
+			}
+		}
+		.Obj(xs) => {
+			match b {
+				.Obj(ys) => {
+					if xs.Len() != ys.Len() { return false }
+					var i: I64 = 0
+					for i < xs.Len() {
+						var found = false
+						var j: I64 = 0
+						for j < ys.Len() {
+							if ys[j].key == xs[i].key {
+								if !IoJsonEq(xs[i].val, ys[j].val) { return false }
+								found = true
+								break
+							}
+							j += 1
+						}
+						if !found { return false }
+						i += 1
+					}
+					true
+				}
+				_ => false
+			}
+		}
+	}
+}
+
+fun MustParseJson(t: ^testing.Test, s: String, maxDepth: I64) -> IoValue {
+	match ParseJson(s, maxDepth) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("ParseJson failed for [" + s + "]: " + e.ToString())
+			IoValue.Null
+		}
+	}
+}
+
+fun ExpectParseErr(t: ^testing.Test, s: String, maxDepth: I64, what: String) {
+	match ParseJson(s, maxDepth) {
+		.Ok(_) => t.Fail("expected parse error for " + what)
+		.Err(e) => {
+			t.Assert(e.kind == .BadJson, what + ": kind must be BadJson")
+			t.Assert(e.message.StartsWith("iojson: "), what + ": message prefix must be iojson: ; got " + e.message)
+			t.Assert(e.message.Contains("at offset "), what + ": message must contain offset; got " + e.message)
+		}
+	}
+}
+
+fun Obj1(k: String, v: IoValue) -> IoValue {
+	let entries: List[IoEntry] = [IoEntry{ key: k; val: v }]
+	IoValue.Obj(entries)
+}
+
+@Test
+fun TestJsonParseGolden(t: ^testing.Test) {
+	let n = MustParseJson(t, "null", 64)
+	t.Assert(IoJsonEq(n, IoValue.Null), "null")
+	t.Assert(IoJsonEq(MustParseJson(t, "true", 64), IoValue.Bool(true)), "true")
+	t.Assert(IoJsonEq(MustParseJson(t, "false", 64), IoValue.Bool(false)), "false")
+	t.Assert(IoJsonEq(MustParseJson(t, "0", 64), IoValue.Int(0)), "0")
+	t.Assert(IoJsonEq(MustParseJson(t, "-1", 64), IoValue.Int(-1)), "-1")
+	t.Assert(IoJsonEq(MustParseJson(t, "42", 64), IoValue.Int(42)), "42")
+	let sval = MustParseJson(t, "\"a\\\"b\\\\c\\n\\u0000\"", 64)
+	t.Assert(IoJsonEq(sval, IoValue.Str("a\"b\\c\n\0")), "escaped string")
+	let emoji = MustParseJson(t, "\"\\uD83D\\uDE00\"", 64)
+	t.Assert(IoJsonEq(emoji, IoValue.Str("😀")), "surrogate pair emoji")
+	let arr: List[IoValue] = [IoValue.Int(1), IoValue.Int(2), IoValue.Arr([])]
+	t.Assert(IoJsonEq(MustParseJson(t, "[1,2,[]]", 64), IoValue.Arr(arr)), "array")
+	let bItems: List[IoValue] = [IoValue.Bool(true), IoValue.Null]
+	let objEntries: List[IoEntry] = [IoEntry{ key: "a"; val: IoValue.Int(1) }, IoEntry{ key: "b"; val: IoValue.Arr(bItems) }]
+	t.Assert(IoJsonEq(MustParseJson(t, "{\"a\":1,\"b\":[true,null]}", 64), IoValue.Obj(objEntries)), "object")
+	t.Assert(IoJsonEq(MustParseJson(t, "{\"\":0}", 64), Obj1("", IoValue.Int(0))), "empty key")
+	t.Assert(IoJsonEq(MustParseJson(t, " 1 ", 64), IoValue.Int(1)), "whitespace")
+	t.Assert(IoJsonEq(MustParseJson(t, "1e3", 64), IoValue.Float(1000.0)), "1e3")
+	t.Assert(IoJsonEq(MustParseJson(t, "-0", 64), IoValue.Int(0)), "-0")
+	t.Assert(IoJsonEq(MustParseJson(t, "9223372036854775807", 64), IoValue.Int(9223372036854775807)), "i64 max")
+	let big = MustParseJson(t, "9223372036854775808", 64)
+	match big {
+		.Float(f) => t.Assert(f > 9.0e18, "big int becomes float")
+		_ => t.Fail("9223372036854775808 must become Float")
+	}
+	t.Assert(IoJsonEq(MustParseJson(t, "-9223372036854775808", 64), IoValue.Int(-9223372036854775807 - 1)), "i64 min")
+}
+
+@Test
+fun TestJsonParseRejects(t: ^testing.Test) {
+	let bad: List[String] = ["", " ", "01", "1.", ".5", "+", "1e", "NaN", "Infinity", "[1,]", "{\"a\":1,}", "{\"a\" 1}", "{a:1}", "\"a\tb\"", "\"\\x\"", "\"\\uD800\"", "\"\\uDC00\"", "\"\\uD800\\u0041\"", "1 2", "//c\n1", "[1]x"]
+	var i: I64 = 0
+	for i < bad.Len() {
+		ExpectParseErr(t, bad[i], 64, "reject " + i.ToString())
+		i += 1
+	}
+	// Duplicate keys are rejected by std.json strict mode.
+	ExpectParseErr(t, "{\"a\":1,\"a\":2}", 64, "duplicate key")
+	// Numeric overflow becomes a BadJson error with number out of range.
+	match ParseJson("1e999", 64) {
+		.Ok(_) => t.Fail("1e999 must be rejected")
+		.Err(e) => {
+			t.Assert(e.kind == .BadJson, "1e999 kind BadJson")
+			t.Assert(e.message.Contains("number out of range"), "1e999 message: " + e.message)
+		}
+	}
+	// Depth 65 rejected.
+	let deep = RepeatStr("[", 65) + "0" + RepeatStr("]", 65)
+	ExpectParseErr(t, deep, 64, "depth 65")
+}
+
+@Test
+fun TestJsonStringifyGolden(t: ^testing.Test) {
+	let strVal = IoValue.Str("a\"b\\c\n\x01")
+	let enc = match StringifyJson(strVal) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			""
+		}
+	}
+	t.Equal(enc, "\"a\\\"b\\\\c\\n\\u0001\"")
+	let items: List[IoValue] = [IoValue.Int(1), IoValue.Bool(true), IoValue.Null]
+	t.Equal(StringifyJson(IoValue.Arr(items)) ?? "", "[1,true,null]")
+	t.Equal(StringifyJson(Obj1("k", IoValue.Str("v"))) ?? "", "{\"k\":\"v\"}")
+	match StringifyJson(IoValue.Binary([1, 2, 3])) {
+		.Ok(_) => t.Fail("binary stringify must fail")
+		.Err(e) => t.Assert(e.kind == .BadJson, "binary error kind")
+	}
+	t.Equal(FormatFloatJson(1.0) ?? "", "1")
+	t.Equal(FormatFloatJson(0.5) ?? "", "0.5")
+	t.Equal(FormatFloatJson(-2.25) ?? "", "-2.25")
+	t.Equal(FormatFloatJson(123456789.125) ?? "", "123456789.125")
+	t.Equal(FormatFloatJson(1e21) ?? "", "1e+21")
+	t.Equal(FormatFloatJson(1e-7) ?? "", "1e-7")
+	t.Equal(FormatFloatJson(0.0) ?? "", "0")
+	t.Equal(FormatFloatJson(-0.0) ?? "", "0")
+	t.Equal(StringifyJson(IoValue.Float(1.0)) ?? "", "1")
+	t.Equal(StringifyJson(IoValue.Float(0.5)) ?? "", "0.5")
+	t.Equal(StringifyJson(IoValue.Float(1e21)) ?? "", "1e+21")
+	match FormatFloatJson(1.0 / 0.0) {
+		.Ok(_) => t.Fail("inf must fail")
+		.Err(e) => t.Assert(e.kind == .BadJson, "inf error kind")
+	}
+}
+
+fun GenRandomIo(var rng: rand.Rng, depth: I64) -> IoValue {
+	let pick = rng.NextU64() % 9u64
+	if depth <= 0 && pick >= 6u64 {
+		let leaf = pick % 6u64
+		if leaf == 0u64 { return IoValue.Null }
+		if leaf == 1u64 { return IoValue.Bool(true) }
+		if leaf == 2u64 { return IoValue.Int((rng.NextU64() % 1000u64) as I64) }
+		if leaf == 3u64 {
+			return IoValue.Float((rng.NextU64() % 2000u64) as F64 / 8.0 - 50.0)
+		}
+		if leaf == 4u64 {
+			return IoValue.Str("s" + ((rng.NextU64() % 100u64) as I64).ToString())
+		}
+		return IoValue.Null
+	}
+	if pick == 0u64 { return IoValue.Null }
+	if pick == 1u64 { return IoValue.Bool(false) }
+	if pick == 2u64 {
+		return IoValue.Int((rng.NextU64() % 100000u64) as I64 - 50000)
+	}
+	if pick == 3u64 {
+		return IoValue.Float((rng.NextU64() % 40000u64) as F64 / 16.0 - 1000.0)
+	}
+	if pick == 4u64 {
+		return IoValue.Str("v" + ((rng.NextU64() % 10000u64) as I64).ToString())
+	}
+	if pick == 5u64 {
+		let items: List[IoValue] = []
+		let cnt = (rng.NextU64() % 4u64) as I64
+		var i: I64 = 0
+		for i < cnt {
+			items.Push(GenRandomIo(var rng, depth - 1))
+			i += 1
+		}
+		return IoValue.Arr(items)
+	}
+	if pick == 6u64 {
+		let entries: List[IoEntry] = []
+		let cnt = (rng.NextU64() % 4u64) as I64
+		var i: I64 = 0
+		for i < cnt {
+			let key = "k" + i.ToString()
+			entries.Push(IoEntry{ key: key; val: GenRandomIo(var rng, depth - 1) })
+			i += 1
+		}
+		return IoValue.Obj(entries)
+	}
+	if pick == 7u64 { return IoValue.Arr([]) }
+	IoValue.Obj([])
+}
+
+fun CanonicalJson(v: IoValue) -> String {
+	match v {
+		.Arr(items) => {
+			let sb = StringBuilder.WithCapacity(16)
+			sb.Append("[")
+			var i: I64 = 0
+			for i < items.Len() {
+				if i > 0 {
+					sb.Append(",")
+				}
+				sb.Append(CanonicalJson(items[i]))
+				i += 1
+			}
+			sb.Append("]")
+			sb.Build()
+		}
+		.Obj(entries) => {
+			let keys: List[String] = []
+			var i: I64 = 0
+			for i < entries.Len() {
+				keys.Push(entries[i].key)
+				i += 1
+			}
+			keys.Sort()
+			let sb = StringBuilder.WithCapacity(16)
+			sb.Append("{")
+			var ki: I64 = 0
+			for ki < keys.Len() {
+				if ki > 0 {
+					sb.Append(",")
+				}
+				let key = keys[ki]
+				var vv = IoValue.Null
+				var j: I64 = 0
+				for j < entries.Len() {
+					if entries[j].key == key {
+						vv = entries[j].val
+					}
+					j += 1
+				}
+				let keyJson = StringifyJson(IoValue.Str(key)) ?? ""
+				sb.Append(keyJson)
+				sb.Append(":")
+				sb.Append(CanonicalJson(vv))
+				ki += 1
+			}
+			sb.Append("}")
+			sb.Build()
+		}
+		_ => StringifyJson(v) ?? ""
+	}
+}
+
+@Test
+fun TestJsonRoundTrip(t: ^testing.Test) {
+	var rng = rand.Rng.FromSeed(3u64)
+	var i: I64 = 0
+	for i < 300 {
+		let v = GenRandomIo(var rng, 6)
+		let s1 = match StringifyJson(v) {
+			.Ok(s) => s
+			.Err(e) => {
+				t.Fail("stringify: " + e.ToString())
+				""
+			}
+		}
+		let parsed = MustParseJson(t, s1, 64)
+		let s2 = match StringifyJson(parsed) {
+			.Ok(s) => s
+			.Err(e) => {
+				t.Fail("stringify parsed: " + e.ToString())
+				""
+			}
+		}
+		let parsed2 = MustParseJson(t, s2, 64)
+		let s3 = StringifyJson(parsed2) ?? ""
+		t.Equal(s2, s3)
+		t.Equal(CanonicalJson(v), CanonicalJson(parsed))
+		i += 1
+	}
+}
+
+@Test
+fun TestJsonDepthLimit(t: ^testing.Test) {
+	let depth64 = RepeatStr("[", 64) + "0" + RepeatStr("]", 64)
+	let v = MustParseJson(t, depth64, 64)
+	match v {
+		.Arr(_) => {}
+		_ => t.Fail("depth 64 must parse")
+	}
+	let depth65 = RepeatStr("[", 65) + "0" + RepeatStr("]", 65)
+	match ParseJson(depth65, 64) {
+		.Ok(_) => t.Fail("depth 65 must be rejected")
+		.Err(e) => t.Assert(e.kind == .BadJson, "depth limit kind BadJson")
+	}
+	// maxDepth 1 allows scalar and one container level, rejects two container levels.
+	t.Assert(IoJsonEq(MustParseJson(t, "7", 1), IoValue.Int(7)), "depth 1 scalar")
+	let one = MustParseJson(t, "[1]", 1)
+	match one {
+		.Arr(_) => {}
+		_ => t.Fail("depth 1 array must parse")
+	}
+	match ParseJson("[[1]]", 1) {
+		.Ok(_) => t.Fail("depth 1 nested array must fail")
+		.Err(e) => t.Assert(e.kind == .BadJson, "depth 1 nested array error")
+	}
+}
+
+@Test
+fun TestJsonInvalidUtf8Rejected(t: ^testing.Test) {
+	let bytes: List[U8] = [b'"', 0xFFu8, b'"']
+	let raw = String.FromBytes(bytes.AsSlice())
+	match ParseJson(raw, 64) {
+		.Ok(_) => t.Fail("invalid UTF-8 string must be rejected")
+		.Err(e) => t.Assert(e.kind == .BadJson, "invalid UTF-8 kind")
+	}
+}

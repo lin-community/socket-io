@@ -1,0 +1,11 @@
+[package]
+name = "socket-io"
+version = "0.1.0"
+lin = ">=0.20.0"
+entry = "src"
+description = "Pure-Lin Socket.IO protocol v5 server event layer: namespaces, rooms, events, acknowledgements, binary events, and a deterministic Sans-IO core."
+description_zh = "纯 Lin 实现的 Socket.IO v5 服务端事件层：命名空间、房间、事件、确认回调、二进制事件与确定性 Sans-IO 核心。"
+license = "Apache-2.0"
+
+[dependencies]
+engine_io = { pkg = "lin-community/engine-io", version = ">=0.1.0" }

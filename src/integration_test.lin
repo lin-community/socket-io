@@ -1,0 +1,675 @@
+@file:When(BuildTarget.IS_TEST && BuildTarget.HAS_NET && BuildTarget.HAS_THREADS)
+
+import engine_io { EngineIoCommand; EngineIoEvent; EngineIoOptions; EngineIoServer }
+import std.net
+import std.strings
+import std.testing
+import std.time
+import ws
+
+enum PumpCmd {
+	Join {
+		socket: I64
+		room: String
+	}
+	Emit {
+		socket: I64
+		event: String
+		args: List[IoValue]
+	}
+	EmitToRoom {
+		room: String
+		event: String
+		args: List[IoValue]
+	}
+	Accept {
+		socket: I64
+	}
+	Reject {
+		socket: I64
+		message: String
+	}
+	Stop
+}
+
+struct PumpHandle {
+	server: EngineIoServer
+	port: I64
+	cmdTx: Sender[PumpCmd]
+	outRx: Receiver[SocketIoOutput]
+}
+
+fun PumpLoop(server: EngineIoServer, var core: SocketIoCore, cmdRx: Receiver[PumpCmd], outTx: Sender[SocketIoOutput]) {
+	let start = time.Instant.Now()
+	var running = true
+	for running {
+		for true {
+			match cmdRx.TryRecv() {
+				.Ok(cmd) => {
+					match cmd {
+						.Stop => {
+							running = false
+						}
+						.Join{ socket; room } => {
+							match core.Join(socket, room) {
+								.Ok(_) => {}
+								.Err(_) => {}
+							}
+						}
+						.Emit{ socket; event; args } => {
+							match core.Emit(socket, event, args) {
+								.Ok(_) => {}
+								.Err(_) => {}
+							}
+						}
+						.EmitToRoom{ room; event; args } => {
+							match core.EmitToRoom(room, event, args) {
+								.Ok(_) => {}
+								.Err(_) => {}
+							}
+						}
+						.Accept{ socket } => {
+							match core.Accept(socket) {
+								.Ok(_) => {}
+								.Err(_) => {}
+							}
+						}
+						.Reject{ socket; message } => {
+							match core.Reject(socket, message) {
+								.Ok(_) => {}
+								.Err(_) => {}
+							}
+						}
+					}
+					let direct = core.TakeOutputs()
+					for o in direct {
+						_ = outTx.TrySend(o)
+					}
+				}
+				.Empty => break
+				.Closed => {
+					running = false
+					break
+				}
+			}
+		}
+		if !running { break }
+		let now = start.Elapsed().AsMillis()
+		match server.Events().RecvTimeoutMs(5) {
+			.Ok(ev) => {
+				let outs = core.HandleEngineEvent(ev, now)
+				for o in outs {
+					_ = outTx.TrySend(o)
+					match o {
+						.Event{ socket; event; args; ackId } => {
+							if event == "echo" {
+								match ackId {
+									.Some(id) => {
+										match core.AckBack(socket, id, args) {
+											.Ok(_) => {}
+											.Err(_) => {}
+										}
+									}
+									.None => {}
+								}
+							} else if event == "bin" && args.Len() > 0 {
+								match args[0] {
+									.Binary(_) => {
+										let outArgs: List[IoValue] = [args[0]]
+										match core.Emit(socket, "out", outArgs) {
+											.Ok(_) => {}
+											.Err(_) => {}
+										}
+									}
+									_ => {}
+								}
+							} else if event == "join" && args.Len() > 0 {
+								match args[0] {
+									.Str(room) => {
+										match core.Join(socket, room) {
+											.Ok(_) => {}
+											.Err(_) => {}
+										}
+										let jargs: List[IoValue] = [IoValue.Str(room)]
+										match core.Emit(socket, "joined", jargs) {
+											.Ok(_) => {}
+											.Err(_) => {}
+										}
+									}
+									_ => {}
+								}
+							}
+						}
+						_ => {}
+					}
+				}
+				let direct2 = core.TakeOutputs()
+				for o in direct2 {
+					_ = outTx.TrySend(o)
+				}
+			}
+			.Empty => {}
+			.Closed => {
+				running = false
+			}
+		}
+		let cmds = core.TakeEngineCommands()
+		for c in cmds {
+			_ = server.Commands().TrySend(c)
+		}
+		let ticks = core.Tick(now)
+		for o in ticks {
+			_ = outTx.TrySend(o)
+		}
+	}
+}
+
+fun PumpEntry(server: EngineIoServer, core: SocketIoCore, cmdRx: Receiver[PumpCmd], outTx: Sender[SocketIoOutput]) {
+	var localCore = core
+	PumpLoop(server, var localCore, cmdRx, outTx)
+}
+
+fun StartPump(t: ^testing.Test, eopts: EngineIoOptions, sopts: SocketIoOptions, withAdmin: Bool) -> PumpHandle {
+	var server = match EngineIoServer.New(eopts) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("EngineIoServer.New failed: " + e.ToString())
+			panic "pump server new failed"
+		}
+	}
+	match server.Listen("127.0.0.1", 0) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail("EngineIoServer.Listen failed: " + e.ToString())
+			panic "pump listen failed"
+		}
+	}
+	match server.Start() {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail("EngineIoServer.Start failed: " + e.ToString())
+			panic "pump start failed"
+		}
+	}
+	var core = match SocketIoCore.New(sopts) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("SocketIoCore.New failed: " + e.ToString())
+			panic "core new failed"
+		}
+	}
+	if withAdmin {
+		match core.RegisterNamespace("/admin") {
+			.Ok(_) => {}
+			.Err(e) => {
+				t.Fail("RegisterNamespace failed: " + e.ToString())
+				panic "register failed"
+			}
+		}
+	}
+	let cmdCh = Channel[PumpCmd].New(1024)
+	let cmdPair = cmdCh.Split()
+	let outCh = Channel[SocketIoOutput].New(4096)
+	let outPair = outCh.Split()
+	let pumpServer = server
+	let cmdRx = cmdPair.1
+	let outTx = outPair.0
+	let ownedCore = core
+	_ = spawn { PumpEntry(pumpServer, ownedCore, cmdRx, outTx) }
+	PumpHandle{
+		server: server
+		port: server.Port()
+		cmdTx: cmdPair.0
+		outRx: outPair.1
+	}
+}
+
+fun StopPump(h: PumpHandle) {
+	_ = h.cmdTx.TrySend(PumpCmd.Stop)
+	h.server.Close()
+	time.SleepMillis(30)
+}
+
+fun RawHttpI(port: I64, method: String, path: String, body: String) -> struct(I64, String) {
+	let addr = net.SocketAddr.New(net.IpAddr.LocalhostV4(), port as U16)
+	var stream = match net.TcpStream.Connect(addr) {
+		.Ok(s) => s
+		.Err(_) => return .(0, "")
+	}
+	stream.SetReadTimeout(time.Duration.FromMillis(5000))
+	let sb = StringBuilder.WithCapacity(128 + body.Len())
+	sb.Append(method)
+	sb.Append(" ")
+	sb.Append(path)
+	sb.Append(" HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n")
+	if method == "POST" || body.Len() > 0 {
+		sb.Append("Content-Length: ")
+		sb.AppendI64(body.Len())
+		sb.Append("\r\n")
+	}
+	sb.Append("\r\n")
+	sb.Append(body)
+	let req = sb.Build()
+	let reqBytes = req.Bytes()
+	let total = reqBytes.Len()
+	var off: I64 = 0
+	var sending = true
+	for sending && off < total {
+		let remain = total - off
+		let chunk = if remain > 65536 { 65536 } else { remain }
+		match stream.Write(reqBytes[off..off + chunk]) {
+			.Ok(n) => {
+				if n <= 0 {
+					sending = false
+				} else {
+					off += n
+				}
+			}
+			.Err(_) => {
+				sending = false
+			}
+		}
+	}
+	let buf: List[U8] = []
+	var reading = true
+	for reading {
+		let tmp: List[U8] = []
+		match stream.Read(tmp, 4096) {
+			.Ok(n) => {
+				if n == 0 {
+					reading = false
+				} else {
+					buf.AppendSlice(tmp.AsSlice())
+				}
+			}
+			.Err(_) => {
+				reading = false
+			}
+		}
+	}
+	stream.Close()
+	if buf.Len() == 0 { return .(0, "") }
+	let raw = String.FromBytes(buf.AsSlice())
+	let sep = raw.IndexOf("\r\n\r\n") ?? -1
+	if sep < 0 { return .(0, raw) }
+	let head = raw.Slice(0, sep)
+	let respBody = raw.Slice(sep + 4, raw.Len())
+	let lines = head.Split("\r\n")
+	var status: I64 = 0
+	if lines.Len() > 0 {
+		let sl = lines[0]
+		let sp1 = sl.IndexOf(" ") ?? -1
+		if sp1 >= 0 {
+			let rest = sl.Slice(sp1 + 1, sl.Len())
+			let sp2 = rest.IndexOf(" ") ?? rest.Len()
+			let codeStr = rest.Slice(0, sp2)
+			var acc: I64 = 0
+			var ci: I64 = 0
+			for ci < codeStr.Len() {
+				let b = codeStr.ByteAt(ci)
+				if b >= b'0' && b <= b'9' {
+					acc = acc * 10 + (b - b'0') as I64
+				}
+				ci += 1
+			}
+			status = acc
+		}
+	}
+	.(status, respBody)
+}
+
+fun ExtractSidFromJsonText(t: ^testing.Test, text: String, what: String) -> String {
+	let brace = text.IndexOf("{") ?? -1
+	if brace < 0 {
+		t.Fail(what + ": no JSON in " + text)
+		return ""
+	}
+	let v = match ParseJson(text.Slice(brace, text.Len()), 64) {
+		.Ok(x) => x
+		.Err(e) => {
+			t.Fail(what + ": json parse failed: " + e.ToString())
+			IoValue.Null
+		}
+	}
+	match v {
+		.Obj(entries) => {
+			for ent in entries {
+				if ent.key == "sid" {
+					match ent.val {
+						.Str(s) => return s
+						_ => {}
+					}
+				}
+			}
+		}
+		_ => {}
+	}
+	t.Fail(what + ": sid missing")
+	""
+}
+
+fun WsConnectI(t: ^testing.Test, port: I64, query: String) -> ws.Conn {
+	let url = "ws://127.0.0.1:" + port.ToString() + "/socket.io/?" + query
+	match ws.Connect(url) {
+		.Ok(v) => {
+			var c = v
+			c.SetReadTimeoutMs(5000)
+			c
+		}
+		.Err(e) => {
+			t.Fail("ws.Connect failed: " + e)
+			panic "ws connect failed"
+		}
+	}
+}
+
+fun WsSendTextI(t: ^testing.Test, var c: ws.Conn, text: String) -> Bool {
+	match c.SendText(text) {
+		.Ok(_) => true
+		.Err(e) => {
+			t.Fail("SendText(" + text + ") failed: " + e)
+			false
+		}
+	}
+}
+
+fun WsSendBinaryI(t: ^testing.Test, var c: ws.Conn, data: List[U8]) -> Bool {
+	match c.SendBinary(data) {
+		.Ok(_) => true
+		.Err(e) => {
+			t.Fail("SendBinary failed: " + e)
+			false
+		}
+	}
+}
+
+fun WsReadTextI(t: ^testing.Test, var c: ws.Conn, what: String) -> String {
+	var guard: I64 = 0
+	for guard < 50 {
+		match c.ReadEvent() {
+			.Ok(ev) => {
+				match ev {
+					.Text(s) => return s
+					.Ping(_) => {}
+					.Pong(_) => {}
+					.Binary(_) => {
+						t.Fail(what + ": unexpected binary while waiting text")
+						return ""
+					}
+					.Close(_, reason) => {
+						t.Fail(what + ": ws closed: " + reason)
+						return ""
+					}
+				}
+			}
+			.Err(e) => {
+				t.Fail(what + ": ws read failed: " + e)
+				return ""
+			}
+		}
+		guard += 1
+	}
+	t.Fail(what + ": too many control events")
+	""
+}
+
+fun WsReadBinaryI(t: ^testing.Test, var c: ws.Conn, what: String) -> List[U8] {
+	var guard: I64 = 0
+	for guard < 50 {
+		match c.ReadEvent() {
+			.Ok(ev) => {
+				match ev {
+					.Binary(data) => return data
+					.Ping(_) => {}
+					.Pong(_) => {}
+					.Text(s) => {
+						t.Fail(what + ": unexpected text while waiting binary: " + s)
+						let empty: List[U8] = []
+						return empty
+					}
+					.Close(_, reason) => {
+						t.Fail(what + ": ws closed: " + reason)
+						let empty: List[U8] = []
+						return empty
+					}
+				}
+			}
+			.Err(e) => {
+				t.Fail(what + ": ws read failed: " + e)
+				let empty: List[U8] = []
+				return empty
+			}
+		}
+		guard += 1
+	}
+	let empty: List[U8] = []
+	empty
+}
+
+@Test
+fun TestIntegrationConnectEventAckBinary(t: ^testing.Test) {
+	let h = StartPump(t, EngineIoOptions.Default(), SocketIoOptions.Default(), false)
+	var c = WsConnectI(t, h.port, "EIO=4&transport=websocket")
+	let open = WsReadTextI(t, var c, "engine open")
+	t.Assert(open.StartsWith("0{"), "engine open packet")
+	_ = WsSendTextI(t, var c, "40")
+	let resp = WsReadTextI(t, var c, "sio connect")
+	t.Assert(resp.StartsWith("40{\"sid\":\""), "sio connect response: " + resp)
+	let sid = ExtractSidFromJsonText(t, resp, "sio connect")
+	t.Equal(sid.Len(), 20)
+	_ = WsSendTextI(t, var c, "421[\"echo\",\"hi\"]")
+	let ackResp = WsReadTextI(t, var c, "echo ack")
+	t.Equal(ackResp, "431[\"hi\"]")
+	_ = WsSendTextI(t, var c, "451-[\"bin\",{\"_placeholder\":true,\"num\":0}]")
+	let bin: List[U8] = [1, 2, 3]
+	_ = WsSendBinaryI(t, var c, bin)
+	// Server output Event with Binary arg.
+	var sawBinEvent = false
+	var poll: I64 = 0
+	for poll < 200 && !sawBinEvent {
+		match h.outRx.RecvTimeoutMs(50) {
+			.Ok(o) => {
+				match o {
+					.Event{ socket: _; nsp: _; event; args; ackId: _ } => {
+						if event == "bin" && args.Len() == 1 {
+							match args[0] {
+								.Binary(data) => {
+									if data.Len() == 3 && data[0] == 1 as U8 && data[1] == 2 as U8 && data[2] == 3 as U8 {
+										sawBinEvent = true
+									}
+								}
+								_ => {}
+							}
+						}
+					}
+					_ => {}
+				}
+			}
+			.Empty => {}
+			.Closed => break
+		}
+		poll += 1
+	}
+	t.Assert(sawBinEvent, "server received binary event")
+	let outText = WsReadTextI(t, var c, "bin out text")
+	t.Equal(outText, "451-[\"out\",{\"_placeholder\":true,\"num\":0}]")
+	let outBin = WsReadBinaryI(t, var c, "bin out binary")
+	t.Assert(outBin.Len() == 3 && outBin[0] == 1 as U8 && outBin[1] == 2 as U8 && outBin[2] == 3 as U8, "bin out data")
+	_ = c.Close(1000, "bye")
+	c.Shutdown()
+	StopPump(h)
+}
+
+@Test
+fun TestIntegrationPollingTransport(t: ^testing.Test) {
+	let h = StartPump(t, EngineIoOptions.Default(), SocketIoOptions.Default(), false)
+	let hs = RawHttpI(h.port, "GET", "/socket.io/?EIO=4&transport=polling", "")
+	t.Equal(hs.0, 200)
+	t.Assert(hs.1.StartsWith("0{"), "polling open payload")
+	let engineSid = ExtractSidFromJsonText(t, hs.1, "engine open")
+	t.Equal(engineSid.Len(), 20)
+	let basePath = "/socket.io/?EIO=4&transport=polling&sid=" + engineSid
+	let p1 = RawHttpI(h.port, "POST", basePath, "40")
+	t.Equal(p1.0, 200)
+	t.Equal(p1.1, "ok")
+	let g1 = RawHttpI(h.port, "GET", basePath, "")
+	t.Equal(g1.0, 200)
+	t.Assert(g1.1.StartsWith("40{\"sid\":\""), "polling sio connect: " + g1.1)
+	let p2 = RawHttpI(h.port, "POST", basePath, "421[\"echo\",\"hi\"]")
+	t.Equal(p2.0, 200)
+	t.Equal(p2.1, "ok")
+	let g2 = RawHttpI(h.port, "GET", basePath, "")
+	t.Equal(g2.0, 200)
+	t.Equal(g2.1, "431[\"hi\"]")
+	StopPump(h)
+}
+
+@Test
+fun TestIntegrationUpgradeThenEvent(t: ^testing.Test) {
+	let h = StartPump(t, EngineIoOptions.Default(), SocketIoOptions.Default(), false)
+	let hs = RawHttpI(h.port, "GET", "/socket.io/?EIO=4&transport=polling", "")
+	t.Equal(hs.0, 200)
+	let engineSid = ExtractSidFromJsonText(t, hs.1, "upgrade open")
+	var c = WsConnectI(t, h.port, "EIO=4&transport=websocket&sid=" + engineSid)
+	_ = WsSendTextI(t, var c, "2probe")
+	let probe = WsReadTextI(t, var c, "probe reply")
+	t.Equal(probe, "3probe")
+	_ = WsSendTextI(t, var c, "5")
+	_ = WsSendTextI(t, var c, "40")
+	let resp = WsReadTextI(t, var c, "upgrade sio connect")
+	t.Assert(resp.StartsWith("40{\"sid\":\""), "upgrade sio connect: " + resp)
+	_ = WsSendTextI(t, var c, "421[\"echo\",\"up\"]")
+	let ackResp = WsReadTextI(t, var c, "upgrade echo ack")
+	t.Equal(ackResp, "431[\"up\"]")
+	_ = c.Close(1000, "bye")
+	c.Shutdown()
+	StopPump(h)
+}
+
+fun IntegrationClientTask(port: I64, cid: I64) -> String {
+	let url = "ws://127.0.0.1:" + port.ToString() + "/socket.io/?EIO=4&transport=websocket"
+	var c = match ws.Connect(url) {
+		.Ok(v) => v
+		.Err(e) => return "client " + cid.ToString() + ": connect " + e
+	}
+	c.SetReadTimeoutMs(5000)
+	match c.ReadEvent() {
+		.Ok(.Text(s)) => {
+			if !s.StartsWith("0{") {
+				c.Shutdown()
+				return "client " + cid.ToString() + ": bad open"
+			}
+		}
+		.Ok(_) => {
+			c.Shutdown()
+			return "client " + cid.ToString() + ": expected text open"
+		}
+		.Err(e) => {
+			c.Shutdown()
+			return "client " + cid.ToString() + ": read open " + e
+		}
+	}
+	match c.SendText("40") {
+		.Ok(_) => {}
+		.Err(e) => return "client " + cid.ToString() + ": send connect " + e
+	}
+	match c.ReadEvent() {
+		.Ok(.Text(s)) => {
+			if !s.StartsWith("40{\"sid\":\"") {
+				c.Shutdown()
+				return "client " + cid.ToString() + ": bad connect resp " + s
+			}
+		}
+		.Ok(_) => {
+			c.Shutdown()
+			return "client " + cid.ToString() + ": expected text connect"
+		}
+		.Err(e) => {
+			c.Shutdown()
+			return "client " + cid.ToString() + ": read connect " + e
+		}
+	}
+	match c.SendText("421[\"join\",\"room" + cid.ToString() + "\"]") {
+		.Ok(_) => {}
+		.Err(e) => return "client " + cid.ToString() + ": send join " + e
+	}
+	let joinReply = "42[\"joined\",\"room" + cid.ToString() + "\"]"
+	match c.ReadEvent() {
+		.Ok(.Text(s)) => {
+			if s != joinReply {
+				c.Shutdown()
+				return "client " + cid.ToString() + ": join reply " + s
+			}
+		}
+		.Ok(_) => {
+			c.Shutdown()
+			return "client " + cid.ToString() + ": expected join text"
+		}
+		.Err(e) => {
+			c.Shutdown()
+			return "client " + cid.ToString() + ": read join " + e
+		}
+	}
+	var i: I64 = 0
+	for i < 20 {
+		let ackId = (i + 1) as U64
+		let payload = "c" + cid.ToString() + "-" + i.ToString()
+		let msg = "42" + (ackId as I64).ToString() + "[\"echo\",\"" + payload + "\"]"
+		match c.SendText(msg) {
+			.Ok(_) => {}
+			.Err(e) => return "client " + cid.ToString() + ": send echo " + e
+		}
+		let expected = "43" + (ackId as I64).ToString() + "[\"" + payload + "\"]"
+		match c.ReadEvent() {
+			.Ok(.Text(s)) => {
+				if s != expected {
+					c.Shutdown()
+					return "client " + cid.ToString() + ": echo response " + s + " expected " + expected
+				}
+			}
+			.Ok(_) => {
+				c.Shutdown()
+				return "client " + cid.ToString() + ": expected echo text"
+			}
+			.Err(e) => {
+				c.Shutdown()
+				return "client " + cid.ToString() + ": read echo " + e
+			}
+		}
+		i += 1
+	}
+	match c.Close(1000, "bye") {
+		.Ok(_) => {}
+		.Err(_) => {}
+	}
+	c.Shutdown()
+	""
+}
+
+@Test
+fun TestStressIntegrationConcurrentClients(t: ^testing.Test) {
+	var eopts = EngineIoOptions.Default()
+	eopts.eventQueueCap = 4096
+	eopts.commandQueueCap = 2048
+	eopts.pollingHoldMs = 2000
+	let h = StartPump(t, eopts, SocketIoOptions.Default(), false)
+	let clientCount: I64 = 6
+	let tasks: List[Task[String]] = []
+	var i: I64 = 0
+	for i < clientCount {
+		let cid = i
+		let port = h.port
+		tasks.Push(spawn { IntegrationClientTask(port, cid) })
+		i += 1
+	}
+	var failures: I64 = 0
+	for task in tasks {
+		let err = task.Join()
+		if err != "" {
+			failures += 1
+			t.Fail("concurrent client failed: " + err)
+		}
+	}
+	t.Equal(failures, 0)
+	StopPump(h)
+}

@@ -1,0 +1,4 @@
+// The runnable Node interop server lives in src/interop_server.lin because files in this
+// subdirectory cannot import the local package module. Run it from the package root with:
+//   lin run src -- --port 0
+// interop/run.mjs invokes that entry point and starts interop/client.mjs against it.

@@ -1,0 +1,11 @@
+{
+  "name": "socket-io-interop",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "socket.io-client": "4.8.1"
+  },
+  "scripts": {
+    "test": "node run.mjs"
+  }
+}

@@ -1,0 +1,286 @@
+//! Socket.IO v5 Node interop server (run via `lin run src -- --port 0`).
+
+@file:When(BuildTarget.HAS_NET && BuildTarget.HAS_THREADS)
+
+import engine_io { EngineIoCommand; EngineIoEvent; EngineIoOptions; EngineIoServer }
+import std.os
+import std.time
+
+fun InteropParsePort(s: String) -> I64 {
+	var acc: I64 = 0
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b >= b'0' && b <= b'9' {
+			acc = acc * 10 + (b - b'0') as I64
+		}
+		i += 1
+	}
+	acc
+}
+
+fun InteropPortArg() -> I64 {
+	let args = os.Args()
+	var i: I64 = 0
+	var port: I64 = 0
+	for i < args.Len() {
+		if args[i] == "--port" && i + 1 < args.Len() {
+			port = InteropParsePort(args[i + 1])
+		}
+		i += 1
+	}
+	port
+}
+
+fun InteropToken(auth: IoValue) -> String {
+	match auth {
+		.Obj(entries) => {
+			for ent in entries {
+				if ent.key == "token" {
+					match ent.val {
+						.Str(s) => return s
+						_ => {}
+					}
+				}
+			}
+		}
+		_ => {}
+	}
+	""
+}
+
+fun InteropHandleConnected(var core: SocketIoCore, socket: I64, sid: String, nsp: String, auth: IoValue) {
+	let token = InteropToken(auth)
+	if token == "bad" {
+		match core.Reject(socket, "Not authorized") {
+			.Ok(_) => {}
+			.Err(_) => {}
+		}
+		return
+	}
+	match core.Accept(socket) {
+		.Ok(_) => {}
+		.Err(_) => {}
+	}
+	if nsp == "/" {
+		let wargs: List[IoValue] = [IoValue.Str("hello " + sid)]
+		match core.Emit(socket, "welcome", wargs) {
+			.Ok(_) => {}
+			.Err(_) => {}
+		}
+		let bin: List[U8] = [1, 2, 3, 4]
+		let bargs: List[IoValue] = [IoValue.Binary(bin)]
+		match core.Emit(socket, "bin", bargs) {
+			.Ok(_) => {}
+			.Err(_) => {}
+		}
+	} else if nsp == "/admin" {
+		let empty: List[IoValue] = []
+		match core.Emit(socket, "admin_welcome", empty) {
+			.Ok(_) => {}
+			.Err(_) => {}
+		}
+	}
+}
+
+fun InteropHandleEvent(var core: SocketIoCore, socket: I64, nsp: String, event: String, args: List[IoValue], ackId: ?U64) {
+	if nsp == "/" {
+		if event == "echo" {
+			match ackId {
+				.Some(id) => {
+					match core.AckBack(socket, id, args) {
+						.Ok(_) => {}
+						.Err(_) => {}
+					}
+				}
+				.None => {}
+			}
+		} else if event == "binin" {
+			if args.Len() > 0 {
+				match args[0] {
+					.Binary(_) => {
+						let outArgs: List[IoValue] = [args[0]]
+						match core.Emit(socket, "binout", outArgs) {
+							.Ok(_) => {}
+							.Err(_) => {}
+						}
+					}
+					_ => {}
+				}
+			}
+		} else if event == "join" {
+			if args.Len() > 0 {
+				match args[0] {
+					.Str(room) => {
+						match core.Join(socket, room) {
+							.Ok(_) => {}
+							.Err(_) => {}
+						}
+						let jargs: List[IoValue] = [IoValue.Str(room)]
+						match core.Emit(socket, "joined", jargs) {
+							.Ok(_) => {}
+							.Err(_) => {}
+						}
+					}
+					_ => {}
+				}
+			}
+		} else if event == "roommsg" {
+			if args.Len() > 0 {
+				match args[0] {
+					.Str(text) => {
+						let rargs: List[IoValue] = [IoValue.Str(text)]
+						match core.EmitToRoom("room1", "room", rargs) {
+							.Ok(_) => {}
+							.Err(_) => {}
+						}
+					}
+					_ => {}
+				}
+			}
+		}
+	} else if nsp == "/admin" {
+		if event == "who" {
+			match ackId {
+				.Some(id) => {
+					let sid = core.SocketSid(socket)
+					let wargs: List[IoValue] = [IoValue.Str("admin:" + sid)]
+					match core.AckBack(socket, id, wargs) {
+						.Ok(_) => {}
+						.Err(_) => {}
+					}
+				}
+				.None => {}
+			}
+		}
+	}
+}
+
+fun InteropDrainCommands(cmds: Sender[EngineIoCommand], var core: SocketIoCore) {
+	let list = core.TakeEngineCommands()
+	for c in list {
+		var sent = false
+		var tries: I64 = 0
+		for !sent && tries < 2000 {
+			match cmds.TrySend(c) {
+				.Ok => {
+					sent = true
+				}
+				.Full => time.SleepMillis(1)
+				.Closed => {
+					sent = true
+				}
+			}
+			tries += 1
+		}
+	}
+}
+
+pub fun Main() -> I64 {
+	let portArg = InteropPortArg()
+	var sopts = SocketIoOptions.Default()
+	sopts.requireAccept = true
+	var core = match SocketIoCore.New(sopts) {
+		.Ok(c) => c
+		.Err(e) => {
+			Println("core new failed: " + e.ToString())
+			return 1
+		}
+	}
+	match core.RegisterNamespace("/admin") {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("register admin failed: " + e.ToString())
+			return 1
+		}
+	}
+	var server = match EngineIoServer.New(EngineIoOptions.Default()) {
+		.Ok(s) => s
+		.Err(e) => {
+			Println("server new failed: " + e.ToString())
+			return 1
+		}
+	}
+	match server.Listen("127.0.0.1", portArg) {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("listen failed: " + e.ToString())
+			return 1
+		}
+	}
+	match server.Start() {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("start failed: " + e.ToString())
+			return 1
+		}
+	}
+	Println(server.Port().ToString())
+	let events = server.Events()
+	let cmds = server.Commands()
+	let start = time.Instant.Now()
+	var everConnected = false
+	var active: I64 = 0
+	let socketToEngine: Map[I64, I64] = [:]
+	var running = true
+	for running {
+		match events.RecvTimeoutMs(100) {
+			.Ok(ev) => {
+				var evSession: I64 = 0
+				match ev {
+					.Connected{ session: s; sid: _; transport: _ } => {
+						everConnected = true
+						active += 1
+						evSession = s
+					}
+					.MessageText{ session: s; text: _ } => {
+						evSession = s
+					}
+					.MessageBinary{ session: s; data: _ } => {
+						evSession = s
+					}
+					.Disconnected{ session: s; reason: _ } => {
+						active -= 1
+						evSession = s
+					}
+				}
+				let now = start.Elapsed().AsMillis()
+				let outs = core.HandleEngineEvent(ev, now)
+				for o in outs {
+					match o {
+						.SocketConnected{ socket: sock; sid; nsp; auth } => {
+							socketToEngine.Set(sock, evSession)
+							InteropHandleConnected(var core, sock, sid, nsp, auth)
+						}
+						.Event{ socket: sock; nsp; event; args; ackId } => {
+							if nsp == "/" && event == "quit" {
+								core.Disconnect(sock)
+								InteropDrainCommands(cmds, var core)
+								let engSession = socketToEngine.GetOr(sock, 0)
+								let closeMsg = EngineIoCommand.CloseSession{ session: engSession; reason: "client quit" }
+								_ = cmds.TrySend(closeMsg)
+							} else {
+								InteropHandleEvent(var core, sock, nsp, event, args, ackId)
+							}
+						}
+						_ => {}
+					}
+				}
+				InteropDrainCommands(cmds, var core)
+				let outputs = core.TakeOutputs()
+				_ = outputs
+				let ticks = core.Tick(now)
+				_ = ticks
+			}
+			.Empty => {}
+			.Closed => {
+				running = false
+			}
+		}
+		if everConnected && active == 0 {
+			running = false
+		}
+	}
+	server.Close()
+	0
+}

@@ -1,0 +1,296 @@
+//! Strict JSON codec for `IoValue`: parsing/validation uses Lin 0.20.2 `std.json.ParseWith`
+//! (strict RFC 8259) with recursive `IoValue` conversion, while serialization is an ordered
+//! `IoValue` writer with deterministic float formatting and `Binary` rejection.
+
+import core.math
+import std.json
+
+const IOJSON_MAX_ENCODE_DEPTH: I64 = 256
+
+fun FormatJsonParseError(e: json.JsonError) -> String {
+	let reason = if e.message.Len() > 0 { e.message } else { e.kind.ToString() }
+	let off = if e.offset >= 0 { e.offset } else { 0 }
+	"iojson: " + reason + " at offset " + off.ToString()
+}
+
+fun JsonToIo(v: json.JsonValue) -> IoValue ! SocketIoError {
+	match v {
+		.Null => .Ok(IoValue.Null)
+		.Bool(b) => .Ok(IoValue.Bool(b))
+		.Int(n) => .Ok(IoValue.Int(n))
+		.Float(f) => {
+			if !math.IsFinite(f) {
+				return .Err(SocketIoError.New(.BadJson, "iojson: number out of range at offset 0"))
+			}
+			.Ok(IoValue.Float(f))
+		}
+		.Str(s) => .Ok(IoValue.Str(s))
+		.Arr(items) => {
+			let out: List[IoValue] = List[IoValue].WithCapacity(items.Len())
+			var i: I64 = 0
+			for i < items.Len() {
+				let converted = try JsonToIo(items[i])
+				out.Push(converted)
+				i += 1
+			}
+			.Ok(IoValue.Arr(out))
+		}
+		.Obj(m) => {
+			let entries: List[IoEntry] = List[IoEntry].WithCapacity(m.Len())
+			for k, val in m {
+				let converted = try JsonToIo(val)
+				entries.Push(IoEntry{ key: k; val: converted })
+			}
+			.Ok(IoValue.Obj(entries))
+		}
+	}
+}
+
+/// Parses a strict RFC 8259 JSON value into `IoValue` (object key order follows `std.json` Map
+/// iteration order; duplicate keys, invalid UTF-8, lone surrogates, leading zeros, and depth
+/// greater than `maxDepth` are rejected).
+pub fun ParseJson(s: String, maxDepth: I64) -> IoValue ! SocketIoError {
+	let opts = json.ParseOptions{ allowDuplicateKeys: false; maxDepth: maxDepth }
+	let parsed = match json.ParseWith(s, opts) {
+		.Ok(v) => v
+		.Err(e) => return .Err(SocketIoError.New(.BadJson, FormatJsonParseError(e)))
+	}
+	JsonToIo(parsed)
+}
+
+/// Serializes `IoValue` to compact JSON (no whitespace). Object entries keep list order.
+/// `Binary` values and non-finite floats are rejected.
+pub fun StringifyJson(v: IoValue) -> String ! SocketIoError {
+	let sb = StringBuilder.WithCapacity(64)
+	try WriteJsonValue(sb, v, 0)
+	.Ok(sb.Build())
+}
+
+fun WriteJsonString(sb: StringBuilder, s: String) {
+	sb.AppendByte(b'"')
+	let hex = "0123456789abcdef"
+	let n = s.Len()
+	var i: I64 = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		if b == b'"' {
+			sb.Append("\\\"")
+		} else if b == b'\\' {
+			sb.Append("\\\\")
+		} else if b == 0x08u8 {
+			sb.Append("\\b")
+		} else if b == 0x0Cu8 {
+			sb.Append("\\f")
+		} else if b == b'\n' {
+			sb.Append("\\n")
+		} else if b == b'\r' {
+			sb.Append("\\r")
+		} else if b == b'\t' {
+			sb.Append("\\t")
+		} else if b < 0x20u8 {
+			let hi = b as I64 >> 4 & 15
+			let lo = b as I64 & 15
+			sb.Append("\\u00")
+			sb.AppendByte(hex.ByteAt(hi))
+			sb.AppendByte(hex.ByteAt(lo))
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.AppendByte(b'"')
+}
+
+fun WriteJsonValue(sb: StringBuilder, v: IoValue, depth: I64) -> Unit ! SocketIoError {
+	if depth > IOJSON_MAX_ENCODE_DEPTH {
+		return .Err(SocketIoError.New(.Limit, "iojson: max serialization depth exceeded"))
+	}
+	match v {
+		.Null => sb.Append("null")
+		.Bool(b) => {
+			if b {
+				sb.Append("true")
+			} else {
+				sb.Append("false")
+			}
+		}
+		.Int(n) => sb.AppendI64(n)
+		.Float(f) => {
+			let formatted = try FormatFloatJson(f)
+			sb.Append(formatted)
+		}
+		.Str(s) => WriteJsonString(sb, s)
+		.Arr(items) => {
+			sb.AppendByte(b'[')
+			var i: I64 = 0
+			for i < items.Len() {
+				if i > 0 {
+					sb.AppendByte(b',')
+				}
+				try WriteJsonValue(sb, items[i], depth + 1)
+				i += 1
+			}
+			sb.AppendByte(b']')
+		}
+		.Obj(entries) => {
+			sb.AppendByte(b'{')
+			var i: I64 = 0
+			for i < entries.Len() {
+				if i > 0 {
+					sb.AppendByte(b',')
+				}
+				WriteJsonString(sb, entries[i].key)
+				sb.AppendByte(b':')
+				try WriteJsonValue(sb, entries[i].val, depth + 1)
+				i += 1
+			}
+			sb.AppendByte(b'}')
+		}
+		.Binary(_) => {
+			return .Err(SocketIoError.New(.BadJson, "iojson: cannot serialize binary value"))
+		}
+	}
+	.Ok(.())
+}
+
+/// Formats an `F64` as JSON (15 significant digits, no `F64.ToString`, no `Sqrt`):
+/// `|v| < 1e-6` or `|v| >= 1e21` uses scientific notation, otherwise fixed-point.
+pub fun FormatFloatJson(v: F64) -> String ! SocketIoError {
+	if !math.IsFinite(v) {
+		return .Err(SocketIoError.New(.BadJson, "iojson: non-finite float"))
+	}
+	if v == 0.0 { return .Ok("0") }
+	var neg = v < 0.0
+	let sign = if neg { "-" } else { "" }
+	let a = math.Abs(v)
+	var x = a
+	var e: I64 = 0
+	for x >= 10.0 {
+		x = x / 10.0
+		e += 1
+	}
+	for x < 1.0 {
+		x = x * 10.0
+		e -= 1
+	}
+	var mant = math.Floor(x * 100000000000000.0 + 0.5) as I64
+	if mant >= 1000000000000000 {
+		mant = mant / 10
+		e += 1
+	}
+	if mant < 100000000000000 {
+		mant = 100000000000000
+	}
+	let digits = mant.ToString()
+	if a >= 1e-6 && a < 1e21 {
+		if e >= 0 {
+			let intLen = e + 1
+			if intLen >= digits.Len() {
+				let sb = StringBuilder.WithCapacity(intLen + 4)
+				sb.Append(sign)
+				sb.Append(digits)
+				var pad: I64 = intLen - digits.Len()
+				for pad > 0 {
+					sb.AppendByte(b'0')
+					pad -= 1
+				}
+				return .Ok(sb.Build())
+			}
+			let intPart = digits.Slice(0, intLen)
+			let fracFull = digits.Slice(intLen, digits.Len())
+			var fracEnd = fracFull.Len()
+			for fracEnd > 0 && fracFull.ByteAt(fracEnd - 1) == b'0' {
+				fracEnd -= 1
+			}
+			if fracEnd == 0 { return .Ok(sign + intPart) }
+			return .Ok(sign + intPart + "." + fracFull.Slice(0, fracEnd))
+		} else {
+			let sb = StringBuilder.WithCapacity(24)
+			sb.Append(sign)
+			sb.Append("0.")
+			var z: I64 = -e - 1
+			for z > 0 {
+				sb.AppendByte(b'0')
+				z -= 1
+			}
+			let fracFull = digits
+			var fracEnd = fracFull.Len()
+			for fracEnd > 0 && fracFull.ByteAt(fracEnd - 1) == b'0' {
+				fracEnd -= 1
+			}
+			sb.Append(fracFull.Slice(0, fracEnd))
+			return .Ok(sb.Build())
+		}
+	}
+	// Scientific notation: d[.ddd]e±n
+	let first = digits.Slice(0, 1)
+	let fracFull = digits.Slice(1, digits.Len())
+	var fracEnd = fracFull.Len()
+	for fracEnd > 0 && fracFull.ByteAt(fracEnd - 1) == b'0' {
+		fracEnd -= 1
+	}
+	let sb = StringBuilder.WithCapacity(24)
+	sb.Append(sign)
+	sb.Append(first)
+	if fracEnd > 0 {
+		sb.AppendByte(b'.')
+		sb.Append(fracFull.Slice(0, fracEnd))
+	}
+	sb.AppendByte(b'e')
+	if e < 0 {
+		sb.AppendByte(b'-')
+		sb.AppendI64(-e)
+	} else {
+		sb.AppendByte(b'+')
+		sb.AppendI64(e)
+	}
+	.Ok(sb.Build())
+}
+
+/// Returns `true` when `v` contains any `IoValue.Binary` value (recursively).
+pub fun IoValueHasBinary(v: IoValue) -> Bool {
+	match v {
+		.Binary(_) => true
+		.Arr(items) => {
+			var i: I64 = 0
+			for i < items.Len() {
+				if IoValueHasBinary(items[i]) { return true }
+				i += 1
+			}
+			false
+		}
+		.Obj(entries) => {
+			var i: I64 = 0
+			for i < entries.Len() {
+				if IoValueHasBinary(entries[i].val) { return true }
+				i += 1
+			}
+			false
+		}
+		_ => false
+	}
+}
+
+/// Returns `true` when the nesting depth of `v` is within `maxDepth`.
+pub fun IoValueDepthWithin(v: IoValue, maxDepth: I64, depth: I64) -> Bool {
+	if depth > maxDepth { return false }
+	match v {
+		.Arr(items) => {
+			var i: I64 = 0
+			for i < items.Len() {
+				if !IoValueDepthWithin(items[i], maxDepth, depth + 1) { return false }
+				i += 1
+			}
+			true
+		}
+		.Obj(entries) => {
+			var i: I64 = 0
+			for i < entries.Len() {
+				if !IoValueDepthWithin(entries[i].val, maxDepth, depth + 1) { return false }
+				i += 1
+			}
+			true
+		}
+		_ => true
+	}
+}

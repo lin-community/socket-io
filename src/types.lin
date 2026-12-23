@@ -1,0 +1,159 @@
+//! Public value, option, error, and output types for `socket-io`.
+
+pub struct IoEntry {
+	pub key: String
+	pub val: IoValue
+}
+
+pub enum IoValue {
+	Null
+	Bool(Bool)
+	Int(I64)
+	Float(F64)
+	Str(String)
+	Arr(List[IoValue])
+	Obj(List[IoEntry])
+	Binary(List[U8])
+}
+
+pub enum(U8) SioPacketKind {
+	Connect = 0
+	Disconnect = 1
+	Event = 2
+	Ack = 3
+	ConnectError = 4
+	BinaryEvent = 5
+	BinaryAck = 6
+}
+
+pub struct SioPacket {
+	pub kind: SioPacketKind
+	pub nsp: String
+	pub ackId: ?U64
+	pub data: IoValue
+}
+
+pub struct SocketIoOptions {
+	pub ackTimeoutMs: I64 = 5000
+	pub maxNamespaces: I64 = 64
+	pub maxRoomsPerSocket: I64 = 64
+	pub maxRoomNameLen: I64 = 128
+	pub maxEventNameLen: I64 = 128
+	pub maxArgs: I64 = 16
+	pub maxPacketBytes: I64 = 1000000
+	pub maxAttachments: I64 = 32
+	pub maxJsonDepth: I64 = 64
+	pub requireAccept: Bool = false
+}
+
+def SocketIoOptions {
+	pub fun Default() -> SocketIoOptions {
+		SocketIoOptions{
+			ackTimeoutMs: 5000
+			maxNamespaces: 64
+			maxRoomsPerSocket: 64
+			maxRoomNameLen: 128
+			maxEventNameLen: 128
+			maxArgs: 16
+			maxPacketBytes: 1000000
+			maxAttachments: 32
+			maxJsonDepth: 64
+			requireAccept: false
+		}
+	}
+
+	pub fun Validate(self) -> Unit ! SocketIoError {
+		if self.ackTimeoutMs < 1 {
+			return .Err(SocketIoError.New(.InvalidConfig, "option ackTimeoutMs: must be >= 1"))
+		}
+		if self.maxNamespaces < 1 || self.maxNamespaces > 256 {
+			return .Err(SocketIoError.New(.InvalidConfig, "option maxNamespaces: must be between 1 and 256"))
+		}
+		if self.maxRoomsPerSocket < 1 || self.maxRoomsPerSocket > 1024 {
+			return .Err(SocketIoError.New(.InvalidConfig, "option maxRoomsPerSocket: must be between 1 and 1024"))
+		}
+		if self.maxRoomNameLen < 1 || self.maxRoomNameLen > 256 {
+			return .Err(SocketIoError.New(.InvalidConfig, "option maxRoomNameLen: must be between 1 and 256"))
+		}
+		if self.maxEventNameLen < 1 || self.maxEventNameLen > 256 {
+			return .Err(SocketIoError.New(.InvalidConfig, "option maxEventNameLen: must be between 1 and 256"))
+		}
+		if self.maxArgs < 1 || self.maxArgs > 64 {
+			return .Err(SocketIoError.New(.InvalidConfig, "option maxArgs: must be between 1 and 64"))
+		}
+		if self.maxPacketBytes < 1024 || self.maxPacketBytes > 67108864 {
+			return .Err(SocketIoError.New(.InvalidConfig, "option maxPacketBytes: must be between 1024 and 67108864"))
+		}
+		if self.maxAttachments < 0 || self.maxAttachments > 32 {
+			return .Err(SocketIoError.New(.InvalidConfig, "option maxAttachments: must be between 0 and 32"))
+		}
+		if self.maxJsonDepth < 1 || self.maxJsonDepth > 128 {
+			return .Err(SocketIoError.New(.InvalidConfig, "option maxJsonDepth: must be between 1 and 128"))
+		}
+		.Ok(.())
+	}
+}
+
+pub enum SocketIoErrorKind {
+	InvalidConfig
+	Closed
+	AckTimeout
+	NotConnected
+	BadPacket
+	TooLarge
+	UnknownNamespace
+	BadJson
+	Limit
+}
+
+pub struct SocketIoError {
+	pub kind: SocketIoErrorKind
+	pub message: String
+}
+
+def SocketIoError {
+	pub fun New(kind: SocketIoErrorKind, message: String) -> SocketIoError {
+		SocketIoError{ kind: kind; message: message }
+	}
+
+	pub fun ToString(self) -> String {
+		"socket-io: " + self.message
+	}
+}
+
+pub enum SocketIoOutput {
+	SocketConnected {
+		socket: I64
+		sid: String
+		nsp: String
+		auth: IoValue
+	}
+	Event {
+		socket: I64
+		nsp: String
+		event: String
+		args: List[IoValue]
+		ackId: ?U64
+	}
+	Ack {
+		socket: I64
+		nsp: String
+		ackId: U64
+		args: List[IoValue]
+	}
+	AckTimeout {
+		socket: I64
+		nsp: String
+		ackId: U64
+	}
+	Disconnected {
+		socket: I64
+		nsp: String
+		reason: String
+	}
+	ConnectRejected {
+		socket: I64
+		nsp: String
+		message: String
+	}
+}
