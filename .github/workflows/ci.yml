@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     env:
-      LIN_VERSION: "0.20.2"
+      LIN_VERSION: "0.21.0"
 
     steps:
       - uses: actions/checkout@v4
@@ -79,7 +79,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     env:
-      LIN_VERSION: "0.20.2"
+      LIN_VERSION: "0.21.0"
 
     steps:
       - uses: actions/checkout@v4
