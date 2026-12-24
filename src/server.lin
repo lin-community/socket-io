@@ -1,0 +1,409 @@
+//! High-level `SocketIoServer` wrapping `EngineIoServer` and `SocketIoCore`.
+//!
+//! All user callbacks (`OnConnect`, `On`, `OnDisconnect`) are executed strictly
+//! outside internal locks so handlers may safely re-enter `Emit`, `Join`,
+//! `Leave`, `ToRoom`, `Broadcast`, and `Close` without deadlocking.
+
+@file:When(BuildTarget.HAS_NET && BuildTarget.HAS_THREADS)
+
+import core.atomic
+import engine_io { EngineIoCommand; EngineIoError; EngineIoEvent; EngineIoOptions; EngineIoServer }
+import std.time
+import std.tls
+
+pub type SioConnectHandler = (SocketIoServer, I64, String, String) -> Unit
+pub type SioEventHandler = (SocketIoServer, I64, List[IoValue]) -> Unit
+pub type SioDisconnectHandler = (SocketIoServer, I64, String) -> Unit
+
+struct SioServerState {
+	engine: EngineIoServer
+	core: SocketIoCore
+	started: Bool
+	closed: Bool
+	port: I64
+}
+
+struct SioHandlers {
+	connectHandlers: List[SioConnectHandler]
+	eventHandlers: Map[String, List[SioEventHandler]]
+	disconnectHandlers: List[SioDisconnectHandler]
+}
+
+fun MapEngineError(e: EngineIoError) -> SocketIoError {
+	let kind: SocketIoErrorKind = match e.kind {
+		.Closed => .Closed
+		.TooLarge => .TooLarge
+		.Timeout => .AckTimeout
+		.BadRequest | .Protocol | .UnsupportedVersion => .BadPacket
+		_ => .InvalidConfig
+	}
+	SocketIoError.New(kind, e.ToString())
+}
+
+fun SendEngineCommands(cmdTx: Sender[EngineIoCommand], cmds: List[EngineIoCommand], closedFlag: ^atomic.Bool) {
+	var i: I64 = 0
+	for i < cmds.Len() {
+		let cmd = cmds[i]
+		var tries: I64 = 0
+		for tries < 50 && !(*closedFlag).Load() {
+			match cmdTx.TrySend(cmd) {
+				.Ok => break
+				.Closed => return
+				.Full => {
+					time.SleepMillis(1)
+					tries += 1
+				}
+			}
+		}
+		i += 1
+	}
+}
+
+pub struct SocketIoServer {
+	stateMu: Mutex[SioServerState]
+	handlersMu: Mutex[SioHandlers]
+	closedFlag: ^atomic.Bool
+	portFlag: ^atomic.I64
+	cmdTx: Sender[EngineIoCommand]
+	evRx: Receiver[EngineIoEvent]
+}
+
+def SocketIoServer {
+	/// Creates a new high-level `SocketIoServer` backed by `EngineIoServer` and `SocketIoCore`.
+	pub fun New(eioOpts: EngineIoOptions, sioOpts: SocketIoOptions) -> SocketIoServer ! SocketIoError {
+		let engine = match EngineIoServer.New(eioOpts) {
+			.Ok(s) => s
+			.Err(e) => return .Err(MapEngineError(e))
+		}
+		let core = try SocketIoCore.New(sioOpts)
+		let cmdTx = engine.Commands()
+		let evRx = engine.Events()
+		let state = SioServerState{
+			engine: engine
+			core: core
+			started: false
+			closed: false
+			port: 0
+		}
+		let connectHandlers: List[SioConnectHandler] = []
+		let eventHandlers: Map[String, List[SioEventHandler]] = [:]
+		let disconnectHandlers: List[SioDisconnectHandler] = []
+		let handlers = SioHandlers{
+			connectHandlers: connectHandlers
+			eventHandlers: eventHandlers
+			disconnectHandlers: disconnectHandlers
+		}
+		.Ok(SocketIoServer{
+			stateMu: Mutex[SioServerState].New(state)
+			handlersMu: Mutex[SioHandlers].New(handlers)
+			closedFlag: box atomic.Bool.New(false)
+			portFlag: box atomic.I64.New(0)
+			cmdTx: cmdTx
+			evRx: evRx
+		})
+	}
+
+	/// Registers a connection handler invoked as `(srv, socketId, sid, nsp)`.
+	pub fun OnConnect(self, handler: SioConnectHandler) -> SocketIoServer {
+		self.handlersMu.With((hs) => { (*hs).connectHandlers.Push(handler) })
+		self
+	}
+
+	/// Registers an event handler invoked as `(srv, socketId, args)`.
+	pub fun On(self, event: String, handler: SioEventHandler) -> SocketIoServer {
+		self.handlersMu.With((hs) => {
+			match (*hs).eventHandlers.Get(event) {
+				.Some(list) => {
+					list.Push(handler)
+					(*hs).eventHandlers.Set(event, list)
+				}
+				.None => {
+					let list: List[SioEventHandler] = [handler]
+					(*hs).eventHandlers.Set(event, list)
+				}
+			}
+		})
+		self
+	}
+
+	/// Registers a disconnect handler invoked as `(srv, socketId, reason)`.
+	pub fun OnDisconnect(self, handler: SioDisconnectHandler) -> SocketIoServer {
+		self.handlersMu.With((hs) => { (*hs).disconnectHandlers.Push(handler) })
+		self
+	}
+
+	/// Adds a socket to `room`. Safe to call from inside callbacks.
+	pub fun Join(self, socket: I64, room: String) -> Unit ! SocketIoError {
+		if (*self.closedFlag).Load() {
+			return .Err(SocketIoError.New(.Closed, "server is closed"))
+		}
+		self.stateMu.With((st) => {
+			if (*st).closed { return .Err(SocketIoError.New(.Closed, "server is closed")) }
+			var core = (*st).core
+			let res = core.Join(socket, room)
+			(*st).core = core
+			res
+		})
+	}
+
+	/// Removes a socket from `room`. Safe to call from inside callbacks.
+	pub fun Leave(self, socket: I64, room: String) {
+		if (*self.closedFlag).Load() { return }
+		self.stateMu.With((st) => {
+			if (*st).closed { return }
+			var core = (*st).core
+			core.Leave(socket, room)
+			(*st).core = core
+		})
+	}
+
+	/// Emits an event to a single connected socket. Safe to call from inside callbacks.
+	pub fun Emit(self, socket: I64, event: String, args: List[IoValue]) -> Unit ! SocketIoError {
+		if (*self.closedFlag).Load() {
+			return .Err(SocketIoError.New(.Closed, "server is closed"))
+		}
+		let result: struct(Result[Unit, SocketIoError], List[EngineIoCommand]) = self.stateMu.With((st) => {
+			if (*st).closed {
+				let empty: List[EngineIoCommand] = []
+				return .(.Err(SocketIoError.New(.Closed, "server is closed")), empty)
+			}
+			var core = (*st).core
+			let res = core.Emit(socket, event, args)
+			let cmds = core.TakeEngineCommands()
+			(*st).core = core
+			.(res, cmds)
+		})
+		SendEngineCommands(self.cmdTx, result.1, self.closedFlag)
+		result.0
+	}
+
+	/// Broadcasts an event to all connected sockets in `room`. Safe to call from inside callbacks.
+	pub fun ToRoom(self, room: String, event: String, args: List[IoValue]) -> Unit ! SocketIoError {
+		if (*self.closedFlag).Load() {
+			return .Err(SocketIoError.New(.Closed, "server is closed"))
+		}
+		let result: struct(Result[Unit, SocketIoError], List[EngineIoCommand]) = self.stateMu.With((st) => {
+			if (*st).closed {
+				let empty: List[EngineIoCommand] = []
+				return .(.Err(SocketIoError.New(.Closed, "server is closed")), empty)
+			}
+			var core = (*st).core
+			let res = core.EmitToRoom(room, event, args)
+			let cmds = core.TakeEngineCommands()
+			(*st).core = core
+			.(res, cmds)
+		})
+		SendEngineCommands(self.cmdTx, result.1, self.closedFlag)
+		result.0
+	}
+
+	/// Broadcasts an event to all connected sockets in namespace `nsp`. Safe to call from inside callbacks.
+	pub fun Broadcast(self, nsp: String, event: String, args: List[IoValue]) -> Unit ! SocketIoError {
+		if (*self.closedFlag).Load() {
+			return .Err(SocketIoError.New(.Closed, "server is closed"))
+		}
+		let result: struct(Result[Unit, SocketIoError], List[EngineIoCommand]) = self.stateMu.With((st) => {
+			if (*st).closed {
+				let empty: List[EngineIoCommand] = []
+				return .(.Err(SocketIoError.New(.Closed, "server is closed")), empty)
+			}
+			var core = (*st).core
+			let res = core.EmitToNamespace(nsp, event, args)
+			let cmds = core.TakeEngineCommands()
+			(*st).core = core
+			.(res, cmds)
+		})
+		SendEngineCommands(self.cmdTx, result.1, self.closedFlag)
+		result.0
+	}
+
+	/// Binds and listens for plaintext HTTP/WebSocket connections on `host:port`.
+	pub fun Listen(self, host: String, port: I64) -> Unit ! SocketIoError {
+		let res: Result[Unit, SocketIoError] = self.stateMu.With((st) => {
+			if (*st).closed { return .Err(SocketIoError.New(.Closed, "server is closed")) }
+			var eng = (*st).engine
+			let r = eng.Listen(host, port)
+			let boundPort = eng.Port()
+			(*st).engine = eng
+			(*st).port = boundPort
+			match r {
+				.Ok(_) => {
+					(*self.portFlag).Store(boundPort)
+					.Ok(.())
+				}
+				.Err(e) => .Err(MapEngineError(e))
+			}
+		})
+		res
+	}
+
+	/// Binds and listens for TLS 1.3 HTTPS/WSS connections on `host:port`.
+	pub fun ListenTls(self, host: String, port: I64, cfg: tls.TlsServerConfig) -> Unit ! SocketIoError {
+		let res: Result[Unit, SocketIoError] = self.stateMu.With((st) => {
+			if (*st).closed { return .Err(SocketIoError.New(.Closed, "server is closed")) }
+			var eng = (*st).engine
+			let r = eng.ListenTls(host, port, cfg)
+			let boundPort = eng.Port()
+			(*st).engine = eng
+			(*st).port = boundPort
+			match r {
+				.Ok(_) => {
+					(*self.portFlag).Store(boundPort)
+					.Ok(.())
+				}
+				.Err(e) => .Err(MapEngineError(e))
+			}
+		})
+		res
+	}
+
+	/// Starts the underlying Engine.IO server and the Socket.IO event pump coroutine.
+	pub fun Start(self) -> Unit ! SocketIoError {
+		let startRes: Result[Unit, SocketIoError] = self.stateMu.With((st) => {
+			if (*st).closed { return .Err(SocketIoError.New(.Closed, "server is closed")) }
+			if (*st).started {
+				return .Err(SocketIoError.New(.InvalidConfig, "server already started"))
+			}
+			var eng = (*st).engine
+			match eng.Start() {
+				.Ok(_) => {
+					(*st).engine = eng
+					(*st).started = true
+					.Ok(.())
+				}
+				.Err(e) => .Err(MapEngineError(e))
+			}
+		})
+		match startRes {
+			.Err(e) => return .Err(e)
+			.Ok(_) => {}
+		}
+		let srv = self
+		_ = spawn { srv.RunPump() }
+		.Ok(.())
+	}
+
+	/// Returns the bound TCP port (0 before `Listen`/`ListenTls`).
+	pub fun Port(self) -> I64 {
+		(*self.portFlag).Load()
+	}
+
+	/// Idempotently closes the server and stops the event pump. Safe to call from inside callbacks.
+	pub fun Close(self) {
+		if (*self.closedFlag).Swap(true) { return }
+		let engOpt: ?EngineIoServer = self.stateMu.With((st) => {
+			if (*st).closed { return .None }
+			(*st).closed = true
+			.Some((*st).engine)
+		})
+		match engOpt {
+			.Some(eng) => eng.Close()
+			.None => {}
+		}
+	}
+
+	fun SnapshotConnectHandlers(self) -> List[SioConnectHandler] {
+		self.handlersMu.With((hs) => {
+			let snap: List[SioConnectHandler] = []
+			for h in (*hs).connectHandlers {
+				snap.Push(h)
+			}
+			snap
+		})
+	}
+
+	fun SnapshotEventHandlers(self, event: String) -> List[SioEventHandler] {
+		self.handlersMu.With((hs) => {
+			let snap: List[SioEventHandler] = []
+			match (*hs).eventHandlers.Get(event) {
+				.Some(list) => {
+					for h in list {
+						snap.Push(h)
+					}
+				}
+				.None => {}
+			}
+			snap
+		})
+	}
+
+	fun SnapshotDisconnectHandlers(self) -> List[SioDisconnectHandler] {
+		self.handlersMu.With((hs) => {
+			let snap: List[SioDisconnectHandler] = []
+			for h in (*hs).disconnectHandlers {
+				snap.Push(h)
+			}
+			snap
+		})
+	}
+
+	fun DispatchOutputs(self, outputs: List[SocketIoOutput]) {
+		var i: I64 = 0
+		for i < outputs.Len() {
+			if (*self.closedFlag).Load() { return }
+			match outputs[i] {
+				.SocketConnected{ socket; sid; nsp; auth: _ } => {
+					let handlers = self.SnapshotConnectHandlers()
+					for h in handlers {
+						h(self, socket, sid, nsp)
+					}
+				}
+				.Event{ socket; nsp: _; event; args; ackId: _ } => {
+					let handlers = self.SnapshotEventHandlers(event)
+					for h in handlers {
+						h(self, socket, args)
+					}
+				}
+				.Disconnected{ socket; nsp: _; reason } => {
+					let handlers = self.SnapshotDisconnectHandlers()
+					for h in handlers {
+						h(self, socket, reason)
+					}
+				}
+				_ => {}
+			}
+			i += 1
+		}
+	}
+
+	fun RunPump(self) {
+		let start = time.Instant.Now()
+		for !(*self.closedFlag).Load() {
+			match self.evRx.RecvTimeoutMs(10) {
+				.Ok(ev) => {
+					if (*self.closedFlag).Load() { break }
+					let now = start.Elapsed().AsMillis()
+					let batch: struct(List[SocketIoOutput], List[EngineIoCommand]) = self.stateMu.With((st) => {
+						var core = (*st).core
+						let outs = core.HandleEngineEvent(ev, now)
+						let extra = core.TakeOutputs()
+						for o in extra {
+							outs.Push(o)
+						}
+						let cmds = core.TakeEngineCommands()
+						(*st).core = core
+						.(outs, cmds)
+					})
+					SendEngineCommands(self.cmdTx, batch.1, self.closedFlag)
+					self.DispatchOutputs(batch.0)
+				}
+				.Empty => {
+					if (*self.closedFlag).Load() { break }
+					let now = start.Elapsed().AsMillis()
+					let batch: struct(List[SocketIoOutput], List[EngineIoCommand]) = self.stateMu.With((st) => {
+						var core = (*st).core
+						let ticks = core.Tick(now)
+						let cmds = core.TakeEngineCommands()
+						(*st).core = core
+						.(ticks, cmds)
+					})
+					SendEngineCommands(self.cmdTx, batch.1, self.closedFlag)
+					if batch.0.Len() > 0 {
+						self.DispatchOutputs(batch.0)
+					}
+				}
+				.Closed => break
+			}
+		}
+	}
+}

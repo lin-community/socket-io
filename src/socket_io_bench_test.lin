@@ -154,6 +154,10 @@ fun BenchCoreRoomBroadcast100Members(b: ^testing.Bench) {
 		var count: I64 = 0
 		for c in cmds {
 			match c {
+				.BroadcastText{ sessions; text } => {
+					textBytes += text.Len()
+					count += sessions.Len()
+				}
 				.SendText{ session: _; text } => {
 					textBytes += text.Len()
 					count += 1

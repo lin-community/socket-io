@@ -2,55 +2,19 @@
 version = 1
 
 [[package]]
-name = "crypto"
-git = "https://github.com/lin-community/crypto.git"
-requested = "version:^0.1.7"
-rev = "5f1a6a02b6092bf16b6902f4acfa83a2fd2bad81"
-pkg = "lin-community/crypto"
-version = "0.1.8"
-registry = "https://linlang-dev.github.io/packages"
-
-[[package]]
 name = "engine_io"
 git = "https://github.com/lin-community/engine-io.git"
-requested = "version:>=0.1.0"
-rev = "818c2dd89ef0306cc9eea5f02c1c688a157923ac"
+requested = "version:>=0.1.3"
+rev = "208f841863fd8487f24682699ad5d18310933cb2"
 pkg = "lin-community/engine-io"
-version = "0.1.0"
-registry = "https://linlang-dev.github.io/packages"
-
-[[package]]
-name = "hmac"
-git = "https://github.com/lin-community/hmac.git"
-requested = "version:^0.1.4"
-rev = "cfeeb47dd500e1c1915c25a9e3cb5f30d166cca5"
-pkg = "lin-community/hmac"
-version = "0.1.5"
-registry = "https://linlang-dev.github.io/packages"
-
-[[package]]
-name = "pqc"
-git = "https://github.com/lin-community/pqc.git"
-requested = "version:^0.1.1"
-rev = "8440f6ce2d775d2725aae8590311d59e6c9c1f35"
-pkg = "lin-community/pqc"
-version = "0.1.1"
-registry = "https://linlang-dev.github.io/packages"
-
-[[package]]
-name = "tls"
-git = "https://github.com/lin-community/tls.git"
-requested = "version:>=0.2.0"
-rev = "b99d06140bb0c7c33221fdb80a41b2a2c96f2e6f"
-pkg = "lin-community/tls"
-version = "0.2.1"
+version = "0.1.3"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
 name = "ws"
 git = "https://github.com/lin-community/ws.git"
-requested = "version:>=0.3.0"
-rev = "5c24cb0ea40db48c7d530526263c25281baf9025"
+requested = "version:>=0.4.3"
+rev = "16f9d7f99fbe510223c6dee44ae00d2dbd7da2c4"
 pkg = "lin-community/ws"
-version = "0.3.1"
+version = "0.4.3"
 registry = "https://linlang-dev.github.io/packages"

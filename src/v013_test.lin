@@ -1,0 +1,155 @@
+//! Tests for `socket-io@0.1.3` (Spec 51 §5 #11):
+//! - Single `EngineIoCommand.BroadcastText` command for room/namespace fanout (100 sessions)
+//! - Mixed-namespace room grouping and binary event fallback
+
+@file:When(BuildTarget.IS_TEST)
+
+import engine_io { EngineIoCommand; EngineIoEvent }
+import std.testing
+
+fun ConnectSessionV013(t: ^testing.Test, var core: SocketIoCore, session: I64, text: String) -> I64 {
+	_ = core.HandleEngineEvent(EngineIoEvent.Connected{
+		session: session
+		sid: "sid-" + session.ToString()
+		transport: .WebSocket
+	}, 0)
+	let outs = core.HandleEngineEvent(EngineIoEvent.MessageText{ session: session; text: text }, 0)
+	for o in outs {
+		match o {
+			.SocketConnected{ socket; sid: _; nsp: _; auth: _ } => return socket
+			_ => {}
+		}
+	}
+	t.Fail("expected SocketConnected for session " + session.ToString())
+	0
+}
+
+@Test
+fun TestBroadcastTextSingleCommand100Sessions(t: ^testing.Test) {
+	var core = match SocketIoCore.New(SocketIoOptions.Default()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("SocketIoCore.New failed: " + e.ToString())
+			return
+		}
+	}
+	var i: I64 = 1
+	for i <= 100 {
+		let sock = ConnectSessionV013(t, var core, i, "0")
+		t.Assert(sock > 0, "connected socket id > 0")
+		match core.Join(sock, "room-100") {
+			.Ok(_) => {}
+			.Err(e) => t.Fail("Join failed: " + e.ToString())
+		}
+		i += 1
+	}
+	_ = core.TakeEngineCommands()
+
+	let args: List[IoValue] = [IoValue.Str("hello"), IoValue.Int(42)]
+	match core.EmitToRoom("room-100", "news", args) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("EmitToRoom failed: " + e.ToString())
+	}
+	let cmds = core.TakeEngineCommands()
+	t.Equal(cmds.Len(), 1)
+	match cmds[0] {
+		.BroadcastText{ sessions; text } => {
+			t.Equal(text, "2[\"news\",\"hello\",42]")
+			t.Equal(sessions.Len(), 100)
+			let seen: Map[I64, Bool] = [:]
+			for sid in sessions {
+				t.Assert(!seen.Has(sid), "duplicate session in BroadcastText: " + sid.ToString())
+				t.Assert(sid >= 1 && sid <= 100, "session out of range: " + sid.ToString())
+				seen.Set(sid, true)
+			}
+			t.Equal(seen.Len(), 100)
+		}
+		_ => t.Fail("expected single BroadcastText command for EmitToRoom")
+	}
+
+	// EmitToNamespace should also produce exactly 1 BroadcastText for all 100 sessions.
+	match core.EmitToNamespace("/", "ns-ev", [IoValue.Bool(true)]) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("EmitToNamespace failed: " + e.ToString())
+	}
+	let nsCmds = core.TakeEngineCommands()
+	t.Equal(nsCmds.Len(), 1)
+	match nsCmds[0] {
+		.BroadcastText{ sessions; text } => {
+			t.Equal(text, "2[\"ns-ev\",true]")
+			t.Equal(sessions.Len(), 100)
+		}
+		_ => t.Fail("expected single BroadcastText command for EmitToNamespace")
+	}
+}
+
+@Test
+fun TestBroadcastTextMultiNamespaceRoomAndBinaryFallback(t: ^testing.Test) {
+	var core = match SocketIoCore.New(SocketIoOptions.Default()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("SocketIoCore.New failed: " + e.ToString())
+			return
+		}
+	}
+	match core.RegisterNamespace("/admin") {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("RegisterNamespace failed: " + e.ToString())
+	}
+	let s1 = ConnectSessionV013(t, var core, 10, "0")
+	let s2 = ConnectSessionV013(t, var core, 11, "0/admin,")
+	_ = core.Join(s1, "mixed")
+	_ = core.Join(s2, "mixed")
+	_ = core.TakeEngineCommands()
+
+	match core.EmitToRoom("mixed", "ping", [IoValue.Str("ok")]) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("EmitToRoom mixed failed: " + e.ToString())
+	}
+	let cmds = core.TakeEngineCommands()
+	t.Equal(cmds.Len(), 2)
+	var sawRoot = false
+	var sawAdmin = false
+	for c in cmds {
+		match c {
+			.BroadcastText{ sessions; text } => {
+				if text == "2[\"ping\",\"ok\"]" {
+					t.Assert(sessions.Len() == 1 && sessions[0] == 10, "root room session")
+					sawRoot = true
+				} else if text == "2/admin,[\"ping\",\"ok\"]" {
+					t.Assert(sessions.Len() == 1 && sessions[0] == 11, "admin room session")
+					sawAdmin = true
+				} else {
+					t.Fail("unexpected broadcast text: " + text)
+				}
+			}
+			_ => t.Fail("expected BroadcastText in mixed room")
+		}
+	}
+	t.Assert(sawRoot && sawAdmin, "both namespace BroadcastText commands emitted")
+
+	// Binary events continue to use per-session SendText + SendBinary in order.
+	let bin: List[U8] = [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8]
+	match core.EmitToRoom("mixed", "blob", [IoValue.Binary(bin)]) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("EmitToRoom binary failed: " + e.ToString())
+	}
+	let bcmds = core.TakeEngineCommands()
+	t.Equal(bcmds.Len(), 4)
+	var sendTextCount: I64 = 0
+	var sendBinCount: I64 = 0
+	for c in bcmds {
+		match c {
+			.SendText{ session: _; text: _ } => {
+				sendTextCount += 1
+			}
+			.SendBinary{ session: _; data } => {
+				t.Equal(data.Len(), 4)
+				sendBinCount += 1
+			}
+			_ => t.Fail("binary event broadcast must emit SendText/SendBinary")
+		}
+	}
+	t.Equal(sendTextCount, 2)
+	t.Equal(sendBinCount, 2)
+}

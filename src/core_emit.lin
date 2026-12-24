@@ -193,7 +193,58 @@ def SocketIoCore {
 			.Err(_) => return
 		}
 		let data = BuildEventData(event, args)
-		let kind: SioPacketKind = if IoValueHasBinary(data) { .BinaryEvent } else { .Event }
+		if !IoValueHasBinary(data) {
+			// Pure-text broadcast: group target Engine.IO sessions by namespace,
+			// encode each namespace packet once, and emit one BroadcastText command.
+			let groupNsps: List[String] = []
+			let groupSessions: List[List[I64]] = []
+			for id in ids {
+				match self.ConnectedState(id) {
+					.Some(st) => {
+						var found: I64 = -1
+						var gi: I64 = 0
+						for gi < groupNsps.Len() {
+							if groupNsps[gi] == st.nsp {
+								found = gi
+								break
+							}
+							gi += 1
+						}
+						if found < 0 {
+							groupNsps.Push(st.nsp)
+							let sessList: List[I64] = [st.engineSession]
+							groupSessions.Push(sessList)
+						} else {
+							groupSessions[found].Push(st.engineSession)
+						}
+					}
+					.None => {}
+				}
+			}
+			var g: I64 = 0
+			for g < groupNsps.Len() {
+				let pkt = SioPacket{
+					kind: .Event
+					nsp: groupNsps[g]
+					ackId: .None
+					data: data
+				}
+				match self.EncodeForSend(pkt) {
+					.Ok(enc) => {
+						if enc.1.Len() == 0 {
+							self.PushCommand(EngineIoCommand.BroadcastText{ sessions: groupSessions[g]; text: enc.0 })
+						} else {
+							for sess in groupSessions[g] {
+								self.SendEncoded(sess, enc)
+							}
+						}
+					}
+					.Err(_) => {}
+				}
+				g += 1
+			}
+			return
+		}
 		let cacheNsps: List[String] = []
 		let cacheEncs: List[struct(String, List[List[U8]])] = []
 		for id in ids {
@@ -210,7 +261,7 @@ def SocketIoCore {
 					}
 					if found < 0 {
 						let pkt = SioPacket{
-							kind: kind
+							kind: .BinaryEvent
 							nsp: st.nsp
 							ackId: .None
 							data: data

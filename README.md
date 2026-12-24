@@ -2,8 +2,8 @@
 
 Pure-Lin Socket.IO protocol **v5** server event layer for Lin: namespaces, rooms, events, acknowledgement callbacks, and binary events. The protocol core (`SocketIoCore`) is a deterministic Sans-IO state machine — it takes `engine_io.EngineIoEvent` values plus a caller-supplied `nowMs`, and produces `engine_io.EngineIoCommand` values plus `SocketIoOutput` events. No IO, no clock, no globals in the core.
 
-- Package: `lin-community/socket-io` `0.1.0`
-- Dependency: `lin-community/engine-io >=0.1.0`, standard library (`std.json` strict parser, `std.rand`, `std.encoding`, `std.time`)
+- Package: `lin-community/socket-io` `0.1.3`
+- Dependency: `lin-community/engine-io >=0.1.3`, standard library (`std.json` strict parser, `std.rand`, `std.encoding`, `std.time`, `std.tls`)
 - Pure Lin: no FFI, no `unsafe`, no third-party native libraries
 - Protocol: Socket.IO protocol **v5** (`socket.io-client@4.x`, verified against `socket.io-client@4.8.1`) on Engine.IO protocol v4 (`engine.io-client@6.x`)
 
@@ -11,14 +11,48 @@ Pure-Lin Socket.IO protocol **v5** server event layer for Lin: namespaces, rooms
 
 ```toml
 [dependencies]
-"lin-community/socket-io" = ">=0.1.0"
+"lin-community/socket-io" = ">=0.1.3"
 ```
 
 ```bash
-lin add lin-community/socket-io --version ">=0.1.0"
+lin add lin-community/socket-io --version ">=0.1.3"
 ```
 
-## Quick Start
+## Quick Start (High-Level `SocketIoServer`)
+
+`SocketIoServer` wraps `engine_io.EngineIoServer` and `SocketIoCore` with an internal event pump. All user callbacks (`OnConnect`, `On`, `OnDisconnect`) execute strictly outside internal locks so handlers can safely re-enter `Join`, `Leave`, `Emit`, `ToRoom`, `Broadcast`, and `Close`.
+
+```lin
+import engine_io { EngineIoOptions }
+import socket_io { IoValue; SocketIoOptions; SocketIoServer }
+
+pub fun Main() -> I64 {
+	let srv = match SocketIoServer.New(EngineIoOptions.Default(), SocketIoOptions.Default()) {
+		.Ok(s) => s
+		.Err(e) => { Println(e.ToString()); return 1 }
+	}
+	_ = srv
+		.OnConnect((s, sock, sid, _nsp) => {
+			_ = s.Join(sock, "lobby")
+			_ = s.Emit(sock, "welcome", [IoValue.Str("hello " + sid)])
+		})
+		.On("chat", (s, _sock, args) => {
+			_ = s.ToRoom("lobby", "chat", args)
+		})
+		.OnDisconnect((_s, _sock, _reason) => {})
+	match srv.Listen("127.0.0.1", 3000) {
+		.Ok(_) => {}
+		.Err(e) => { Println(e.ToString()); return 1 }
+	}
+	match srv.Start() {
+		.Ok(_) => {}
+		.Err(e) => { Println(e.ToString()); return 1 }
+	}
+	0
+}
+```
+
+## Quick Start (Sans-IO `SocketIoCore`)
 
 A complete pump: `engine_io.EngineIoServer` owns transport/IO, `SocketIoCore` owns the Socket.IO state machine, and the application loop drains both sides.
 
@@ -138,12 +172,30 @@ pub fun Main() -> I64 {
 | `Emit(socket, event, args)` | Send event to one connected socket (`BinaryEvent` when payload contains `Binary`) |
 | `EmitWithAck(socket, event, args, timeoutMs, nowMs)` | Send event with fresh ack id and register deadline; returns `U64` ack id |
 | `AckBack(socket, ackId, args)` | Reply to peer-initiated event ack (`Ack`/`BinaryAck`, echoes the exact ack id) |
-| `EmitToRoom(room, event, args)` | Broadcast to connected room members (encoded once per namespace in the room; failures ignored per socket) |
-| `EmitToNamespace(nsp, event, args)` | Broadcast to all connected sockets in a namespace (`UnknownNamespace` if unregistered) |
+| `EmitToRoom(room, event, args)` | Broadcast to connected room members (pure-text events encode once per namespace and emit a single `EngineIoCommand.BroadcastText`; binary events send ordered `SendText` + `SendBinary` per session) |
+| `EmitToNamespace(nsp, event, args)` | Broadcast to all connected sockets in a namespace via a single `EngineIoCommand.BroadcastText` for pure-text events (`UnknownNamespace` if unregistered) |
 | `Disconnect(socket)` | Send Socket.IO `DISCONNECT` packet for that namespace socket and remove it |
 | `DisconnectEngine(socket, reason)` | Send `EngineIoCommand.CloseSession` and remove all namespace sockets of that engine session |
 | `TakeEngineCommands()` / `TakeOutputs()` | Drain queued commands / direct-call outputs |
 | `SocketCount()` / `RoomCount()` / `SocketSid(id)` / `SocketNamespace(id)` / `BadPacketCount()` | Introspection and diagnostics |
+
+### High-Level Server (`SocketIoServer`)
+
+Available on targets with `HAS_NET && HAS_THREADS`. Callback types:
+- `SioConnectHandler = (SocketIoServer, I64, String, String) -> Unit` (`srv, socketId, sid, nsp`)
+- `SioEventHandler = (SocketIoServer, I64, List[IoValue]) -> Unit`
+- `SioDisconnectHandler = (SocketIoServer, I64, String) -> Unit`
+
+| Method | Purpose |
+| :--- | :--- |
+| `New(eioOpts, sioOpts)` | Create server backed by `EngineIoServer` and `SocketIoCore` |
+| `OnConnect(handler)` / `On(event, handler)` / `OnDisconnect(handler)` | Register handlers (executed outside internal locks; chainable) |
+| `Join(socket, room)` / `Leave(socket, room)` | Room membership (reentrant-safe from callbacks) |
+| `Emit(socket, event, args)` | Emit event to one socket (reentrant-safe from callbacks) |
+| `ToRoom(room, event, args)` | Broadcast to room via single `BroadcastText` for pure-text events |
+| `Broadcast(nsp, event, args)` | Broadcast to namespace via single `BroadcastText` for pure-text events |
+| `Listen(host, port)` / `ListenTls(host, port, cfg)` | Bind plaintext HTTP/WS or native `std.tls` HTTPS/WSS listener |
+| `Start()` / `Port()` / `Close()` | Start pump coroutine, read bound port, idempotent shutdown |
 
 ### Options (`SocketIoOptions`)
 
@@ -201,19 +253,19 @@ The JSON layer follows the Lin 0.20.2 upgrade contract: parsing is built on `std
 
 ## Performance Baselines
 
-Measured locally with the isolated official **Lin 0.20.2** toolchain on `aarch64-macos` (errors/validation/limits always active; results accumulated into a kept sink; no `unsafe`):
+Measured locally with the isolated official **Lin 0.21.0** toolchain on `aarch64-macos` (errors/validation/limits always active; results accumulated into a kept sink; no `unsafe`):
 
 ```bash
 lin bench . --samples 5 --time 200ms
 ```
 
-| Benchmark | Median | Allocs/op | Notes |
-| :--- | ---: | ---: | :--- |
-| `BenchEncodeDecodeEventPacket` | `11.8 us` | 9 | Rotating 8 varied EVENT packets (names nsp/ack), encode + strict decode |
-| `BenchBinaryPlaceholderExtract16` | `361.3 us` | 283 | 16 Binary values nested in objects: placeholder extraction + strict decode/rebuild |
-| `BenchCoreRoomBroadcast100Members` | `104.0 us` | 29 | Pure Sans-IO 100-member room broadcast (encoded once per namespace, 100 `SendText` commands) |
-| `BenchFormatFloatJsonSamples` | `3.9 us` | 3 | Rotating 8 floats across fixed/scientific paths |
-| `BenchJsonParseStringifyRoundTrip` | `41.1 us` | 24 | 4 rotating nested JSON documents parse + stringify |
+| Benchmark | Median | B/op | Allocs/op | Notes |
+| :--- | ---: | ---: | ---: | :--- |
+| `BenchEncodeDecodeEventPacket` | `6.6 us` | 527 B | 9 | Rotating 8 varied EVENT packets (names nsp/ack), encode + strict decode |
+| `BenchBinaryPlaceholderExtract16` | `186.5 us` | 37.9 KB | 282 | 16 Binary values nested in objects: placeholder extraction + strict decode/rebuild |
+| `BenchCoreRoomBroadcast100Members` | `41.9 us` | 5.0 KB | 33 | Pure Sans-IO 100-member room broadcast (1 `BroadcastText` command, down from 104.0 us) |
+| `BenchFormatFloatJsonSamples` | `2.0 us` | 110 B | 4 | Rotating 8 floats across fixed/scientific paths |
+| `BenchJsonParseStringifyRoundTrip` | `16.0 us` | 2.7 KB | 25 | 4 rotating nested JSON documents parse + stringify |
 
 Honest bottlenecks versus the soft reference targets (`~5 us` / `~25 us` / `~100 us`):
 - `BenchEncodeDecodeEventPacket` (`11.8 us` vs `~5 us`) is dominated by `std.json.ParseWith` + `JsonValue` → `IoValue` conversion as required by the Lin 0.20.2 top-level contract (a hand-written lexer is intentionally not duplicated).
@@ -245,8 +297,8 @@ node interop/run.mjs
 
 ## Known Limitations
 
-- **Dependency Alias**: The package imports `lin-community/engine-io >=0.1.0` under the alias `engine_io` (`engine_io = { pkg = "lin-community/engine-io", version = ">=0.1.0" }`) because Lin import names cannot contain hyphens; `lin.lock` pins the registry-resolved commit.
-- Server only: no Socket.IO client implementation, no Redis/cluster adapter, no connection state recovery, no custom parser hooks, no `json-strict` adapter layer, no TLS termination, and no Engine.IO handshake ownership (delegated to `engine-io`).
+- **Dependency Alias**: The package imports `lin-community/engine-io >=0.1.3` under the alias `engine_io` (`engine_io = { pkg = "lin-community/engine-io", version = ">=0.1.3" }`) because Lin import names cannot contain hyphens; `lin.lock` pins the registry-resolved commit.
+- Server only: no Socket.IO client implementation, no Redis/cluster adapter, no connection state recovery, no custom parser hooks, no `json-strict` adapter layer, and no Engine.IO handshake ownership (delegated to `engine-io`). Native TLS 1.3 is supported via `SocketIoServer.ListenTls`.
 - Single process: rooms, namespaces, sockets, and pending acks live in one Sans-IO `SocketIoCore`; scaling out requires an external adapter (not provided).
 - Event queues are not inside `SocketIoCore`: callers must drain `TakeEngineCommands()` and `TakeOutputs()` (and `Tick()` outputs); `engine-io` provides bounded event/command channels and reports dropped events when full.
 - Namespace names must start with `/` (default `"/"`), must not contain `,`, and are limited to 1..128 bytes; room names are limited by `maxRoomNameLen`; event names 1..`maxEventNameLen`; args `<= maxArgs`.

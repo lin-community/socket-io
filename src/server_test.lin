@@ -1,0 +1,205 @@
+//! Tests for high-level `SocketIoServer` (Spec 51 §5 #12):
+//! - Lifecycle (`OnConnect` -> `Join` -> `On` -> `ToRoom` -> `Leave` -> `Broadcast` -> `Close`)
+//! - Strict P8 lock-free callback reentrancy (`--race` safe)
+
+@file:When(BuildTarget.IS_TEST && BuildTarget.HAS_NET && BuildTarget.HAS_THREADS)
+
+import core.atomic
+import engine_io { EngineIoOptions }
+import std.testing
+import std.time
+import ws
+
+@Test
+fun TestSocketIoServerValidationAndIdempotentClose(t: ^testing.Test) {
+	var badOpts = SocketIoOptions.Default()
+	badOpts.maxArgs = 0
+	match SocketIoServer.New(EngineIoOptions.Default(), badOpts) {
+		.Ok(_) => t.Fail("expected InvalidConfig for bad SocketIoOptions")
+		.Err(e) => t.Assert(e.kind == .InvalidConfig, "InvalidConfig error kind")
+	}
+	let srv = match SocketIoServer.New(EngineIoOptions.Default(), SocketIoOptions.Default()) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("SocketIoServer.New failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(srv.Port(), 0)
+	match srv.Start() {
+		.Ok(_) => t.Fail("Start before Listen must fail")
+		.Err(_) => {}
+	}
+	match srv.Broadcast("/missing", "ev", []) {
+		.Ok(_) => t.Fail("Broadcast unknown nsp must fail")
+		.Err(e) => t.Assert(e.kind == .UnknownNamespace, "UnknownNamespace error kind")
+	}
+	srv.Close()
+	srv.Close()
+	match srv.ToRoom("lobby", "ev", []) {
+		.Ok(_) => t.Fail("ToRoom after Close must fail")
+		.Err(e) => t.Assert(e.kind == .Closed, "Closed error kind")
+	}
+}
+
+fun SioClientReadText(t: ^testing.Test, var c: ws.Conn, what: String) -> String {
+	var guard: I64 = 0
+	for guard < 40 {
+		match c.ReadEvent() {
+			.Ok(ev) => {
+				match ev {
+					.Text(s) => return s
+					.Ping(_) | .Pong(_) => {}
+					.Binary(_) => {
+						t.Fail(what + ": unexpected binary")
+						return ""
+					}
+					.Close(_, reason) => {
+						t.Fail(what + ": ws closed: " + reason)
+						return ""
+					}
+				}
+			}
+			.Err(e) => {
+				t.Fail(what + ": ws read failed: " + e)
+				return ""
+			}
+		}
+		guard += 1
+	}
+	t.Fail(what + ": timed out waiting for text")
+	""
+}
+
+@Test
+fun TestSocketIoServerLifecycleAndReentrancy(t: ^testing.Test) {
+	let connectedCount = box atomic.I64.New(0)
+	let disconnectedCount = box atomic.I64.New(0)
+	let chatCount = box atomic.I64.New(0)
+	let srv = match SocketIoServer.New(EngineIoOptions.Default(), SocketIoOptions.Default()) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("SocketIoServer.New failed: " + e.ToString())
+			return
+		}
+	}
+	_ = srv.OnConnect((s, sock, sid, nsp) => {
+		_ = nsp
+		_ = (*connectedCount).FetchAdd(1)
+		// Re-enter Join + Emit strictly outside internal locks (P8).
+		match s.Join(sock, "lobby") {
+			.Ok(_) => {}
+			.Err(_) => {}
+		}
+		match s.Emit(sock, "welcome", [IoValue.Str(sid)]) {
+			.Ok(_) => {}
+			.Err(_) => {}
+		}
+	})
+	_ = srv.On("chat", (s, sock, args) => {
+		_ = sock
+		_ = (*chatCount).FetchAdd(1)
+		match s.ToRoom("lobby", "chat", args) {
+			.Ok(_) => {}
+			.Err(_) => {}
+		}
+	})
+	_ = srv.On("leave", (s, sock, args) => {
+		_ = args
+		s.Leave(sock, "lobby")
+		match s.Emit(sock, "left", []) {
+			.Ok(_) => {}
+			.Err(_) => {}
+		}
+	})
+	_ = srv.On("bcast", (s, sock, args) => {
+		_ = sock
+		match s.Broadcast("/", "notice", args) {
+			.Ok(_) => {}
+			.Err(_) => {}
+		}
+	})
+	_ = srv.OnDisconnect((s, sock, reason) => {
+		_ = s
+		_ = sock
+		_ = reason
+		_ = (*disconnectedCount).FetchAdd(1)
+	})
+	match srv.Listen("127.0.0.1", 0) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail("SocketIoServer.Listen failed: " + e.ToString())
+			return
+		}
+	}
+	let port = srv.Port()
+	t.Assert(port > 0, "bound port > 0")
+	match srv.Start() {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail("SocketIoServer.Start failed: " + e.ToString())
+			srv.Close()
+			return
+		}
+	}
+	let url = "ws://127.0.0.1:" + port.ToString() + "/socket.io/?EIO=4&transport=websocket"
+	var c1 = match ws.Connect(url) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("client 1 connect failed: " + e)
+			srv.Close()
+			return
+		}
+	}
+	var c2 = match ws.Connect(url) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("client 2 connect failed: " + e)
+			c1.Shutdown()
+			srv.Close()
+			return
+		}
+	}
+	c1.SetReadTimeoutMs(5000)
+	c2.SetReadTimeoutMs(5000)
+	t.Assert(SioClientReadText(t, var c1, "c1 open").StartsWith("0{"), "c1 engine open")
+	t.Assert(SioClientReadText(t, var c2, "c2 open").StartsWith("0{"), "c2 engine open")
+	_ = c1.SendText("40")
+	_ = c2.SendText("40")
+	t.Assert(SioClientReadText(t, var c1, "c1 sio connect").StartsWith("40{\"sid\":\""), "c1 sio connect")
+	t.Assert(SioClientReadText(t, var c1, "c1 welcome").StartsWith("42[\"welcome\",\""), "c1 welcome")
+	t.Assert(SioClientReadText(t, var c2, "c2 sio connect").StartsWith("40{\"sid\":\""), "c2 sio connect")
+	t.Assert(SioClientReadText(t, var c2, "c2 welcome").StartsWith("42[\"welcome\",\""), "c2 welcome")
+
+	// Both clients are in "lobby"; chat triggers re-entrant ToRoom BroadcastText.
+	_ = c1.SendText("42[\"chat\",\"hi-all\"]")
+	t.Equal(SioClientReadText(t, var c1, "c1 chat"), "42[\"chat\",\"hi-all\"]")
+	t.Equal(SioClientReadText(t, var c2, "c2 chat"), "42[\"chat\",\"hi-all\"]")
+
+	// c1 leaves "lobby"; wait for deterministic "left" ack before c2 chats.
+	_ = c1.SendText("42[\"leave\"]")
+	t.Equal(SioClientReadText(t, var c1, "c1 left"), "42[\"left\"]")
+	_ = c2.SendText("42[\"chat\",\"only-2\"]")
+	t.Equal(SioClientReadText(t, var c2, "c2 only-2"), "42[\"chat\",\"only-2\"]")
+
+	_ = c2.SendText("42[\"bcast\",\"all-hands\"]")
+	t.Equal(SioClientReadText(t, var c1, "c1 notice"), "42[\"notice\",\"all-hands\"]")
+	t.Equal(SioClientReadText(t, var c2, "c2 notice"), "42[\"notice\",\"all-hands\"]")
+
+	_ = c1.Close(1000, "bye")
+	_ = c2.Close(1000, "bye")
+	c1.Shutdown()
+	c2.Shutdown()
+
+	var wait: I64 = 0
+	for wait < 50 && (*disconnectedCount).Load() < 2 {
+		time.SleepMillis(10)
+		wait += 1
+	}
+	t.Equal((*connectedCount).Load(), 2)
+	t.Equal((*chatCount).Load(), 2)
+	t.Equal((*disconnectedCount).Load(), 2)
+
+	srv.Close()
+	srv.Close()
+}

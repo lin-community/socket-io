@@ -13,7 +13,7 @@
 - **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
 - **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
 
-## Module `src` [Requires: `HAS_NET`]
+## Module `socket-io.src` [Requires: `HAS_NET`]
 Deterministic Sans-IO Socket.IO v5 core state machine (no IO, no clock, no globals).
 - `pub struct SocketIoCore { /* private fields */ }`
 - `pub fun SocketIoCore.New(opts: SocketIoOptions) -> Result[SocketIoCore,SocketIoError]` — Creates a core with default namespace `"/"` registered.
@@ -49,6 +49,24 @@ Deterministic Sans-IO Socket.IO v5 core state machine (no IO, no clock, no globa
 - `pub fun ScanSioHeader(text: String, maxAttachments: I64, maxDepth: I64) -> Result[SioHeader,SocketIoError]` — Parses the Socket.IO text packet header + JSON payload without binary placeholder replacement.
 - `pub fun DecodeSioPacket(text: String, attachments: List[List[U8]], maxAttachments: I64, maxDepth: I64) -> Result[SioPacket,SocketIoError]`
 - `pub fun EncodeSioPacket(p: SioPacket) -> Result[AnonPos(String,List[List[U8]]),SocketIoError]` — Encodes a Socket.IO packet into its text form plus ordered binary attachments.
+- `pub type SioConnectHandler = Func(SocketIoServer,I64,String,String)->Unit`
+- `pub type SioEventHandler = Func(SocketIoServer,I64,List[IoValue])->Unit`
+- `pub type SioDisconnectHandler = Func(SocketIoServer,I64,String)->Unit`
+- `pub struct SocketIoServer { /* private fields */ }`
+- `pub fun SocketIoServer.New(eioOpts: EngineIoOptions, sioOpts: SocketIoOptions) -> Result[SocketIoServer,SocketIoError]` — Creates a new high-level `SocketIoServer` backed by `EngineIoServer` and `SocketIoCore`.
+- `pub fun SocketIoServer.OnConnect(self, handler: SioConnectHandler) -> SocketIoServer` — Registers a connection handler invoked as `(srv, socketId, sid, nsp)`.
+- `pub fun SocketIoServer.On(self, event: String, handler: SioEventHandler) -> SocketIoServer` — Registers an event handler invoked as `(srv, socketId, args)`.
+- `pub fun SocketIoServer.OnDisconnect(self, handler: SioDisconnectHandler) -> SocketIoServer` — Registers a disconnect handler invoked as `(srv, socketId, reason)`.
+- `pub fun SocketIoServer.Join(self, socket: I64, room: String) -> Result[Unit,SocketIoError]` — Adds a socket to `room`. Safe to call from inside callbacks.
+- `pub fun SocketIoServer.Leave(self, socket: I64, room: String)` — Removes a socket from `room`. Safe to call from inside callbacks.
+- `pub fun SocketIoServer.Emit(self, socket: I64, event: String, args: List[IoValue]) -> Result[Unit,SocketIoError]` — Emits an event to a single connected socket. Safe to call from inside callbacks.
+- `pub fun SocketIoServer.ToRoom(self, room: String, event: String, args: List[IoValue]) -> Result[Unit,SocketIoError]` — Broadcasts an event to all connected sockets in `room`. Safe to call from inside callbacks.
+- `pub fun SocketIoServer.Broadcast(self, nsp: String, event: String, args: List[IoValue]) -> Result[Unit,SocketIoError]` — Broadcasts an event to all connected sockets in namespace `nsp`. Safe to call from inside callbacks.
+- `pub fun SocketIoServer.Listen(self, host: String, port: I64) -> Result[Unit,SocketIoError]` — Binds and listens for plaintext HTTP/WebSocket connections on `host:port`.
+- `pub fun SocketIoServer.ListenTls(self, host: String, port: I64, cfg: tls.TlsServerConfig) -> Result[Unit,SocketIoError]` — Binds and listens for TLS 1.3 HTTPS/WSS connections on `host:port`.
+- `pub fun SocketIoServer.Start(self) -> Result[Unit,SocketIoError]` — Starts the underlying Engine.IO server and the Socket.IO event pump coroutine.
+- `pub fun SocketIoServer.Port(self) -> I64` — Returns the bound TCP port (0 before `Listen`/`ListenTls`).
+- `pub fun SocketIoServer.Close(self)` — Idempotently closes the server and stops the event pump. Safe to call from inside callbacks.
 - `pub struct IoEntry { pub key: String pub val: IoValue }`
 - `pub enum IoValue { Null Bool(Bool) Int(I64) Float(F64) Str(String) Arr(List[IoValue]) Obj(List[IoEntry]) Binary(List[U8]) }`
 - `pub enum SioPacketKind(U8) { Connect Disconnect Event Ack ConnectError BinaryEvent BinaryAck }`

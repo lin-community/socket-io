@@ -2,8 +2,8 @@
 
 纯 Lin 实现的 Socket.IO 协议 **v5** 服务端事件层：命名空间、房间、事件、确认回调（ack）与二进制事件。协议核心（`SocketIoCore`）是确定性的 Sans-IO 状态机——只接收 `engine_io.EngineIoEvent` 与调用方传入的 `nowMs`，产出 `engine_io.EngineIoCommand` 与 `SocketIoOutput`；核心内无 IO、无时钟、无全局变量。
 
-- 包名：`lin-community/socket-io` `0.1.0`
-- 依赖：`lin-community/engine-io >=0.1.0`、标准库（`std.json` 严格解析、`std.rand`、`std.encoding`、`std.time`）
+- 包名：`lin-community/socket-io` `0.1.3`
+- 依赖：`lin-community/engine-io >=0.1.3`、标准库（`std.json` 严格解析、`std.rand`、`std.encoding`、`std.time`、`std.tls`）
 - 纯 Lin：无 FFI、无 `unsafe`、无第三方原生库
 - 协议：Socket.IO protocol **v5**（`socket.io-client@4.x`，已与 `socket.io-client@4.8.1` 互通验证），底层为 Engine.IO protocol v4（`engine.io-client@6.x`）
 
@@ -11,14 +11,48 @@
 
 ```toml
 [dependencies]
-"lin-community/socket-io" = ">=0.1.0"
+"lin-community/socket-io" = ">=0.1.3"
 ```
 
 ```bash
-lin add lin-community/socket-io --version ">=0.1.0"
+lin add lin-community/socket-io --version ">=0.1.3"
 ```
 
-## 快速开始
+## 快速开始（高层 `SocketIoServer`）
+
+`SocketIoServer` 封装 `engine_io.EngineIoServer` 与 `SocketIoCore` 并内置事件泵。所有用户回调（`OnConnect`、`On`、`OnDisconnect`）均严格在内部锁外执行，可安全重入调用 `Join`、`Leave`、`Emit`、`ToRoom`、`Broadcast`、`Close`。
+
+```lin
+import engine_io { EngineIoOptions }
+import socket_io { IoValue; SocketIoOptions; SocketIoServer }
+
+pub fun Main() -> I64 {
+	let srv = match SocketIoServer.New(EngineIoOptions.Default(), SocketIoOptions.Default()) {
+		.Ok(s) => s
+		.Err(e) => { Println(e.ToString()); return 1 }
+	}
+	_ = srv
+		.OnConnect((s, sock, sid, _nsp) => {
+			_ = s.Join(sock, "lobby")
+			_ = s.Emit(sock, "welcome", [IoValue.Str("hello " + sid)])
+		})
+		.On("chat", (s, _sock, args) => {
+			_ = s.ToRoom("lobby", "chat", args)
+		})
+		.OnDisconnect((_s, _sock, _reason) => {})
+	match srv.Listen("127.0.0.1", 3000) {
+		.Ok(_) => {}
+		.Err(e) => { Println(e.ToString()); return 1 }
+	}
+	match srv.Start() {
+		.Ok(_) => {}
+		.Err(e) => { Println(e.ToString()); return 1 }
+	}
+	0
+}
+```
+
+## 快速开始（Sans-IO `SocketIoCore`）
 
 完整 pump：`engine_io.EngineIoServer` 负责传输/IO，`SocketIoCore` 负责 Socket.IO 状态机，应用循环负责排空两侧事件与命令。
 
@@ -138,12 +172,30 @@ pub fun Main() -> I64 {
 | `Emit(socket, event, args)` | 向单个已连接 socket 发送事件（载荷含 `Binary` 自动用 `BinaryEvent`） |
 | `EmitWithAck(socket, event, args, timeoutMs, nowMs)` | 发送带新 ack id 的事件并登记超时；返回 `U64` ack id |
 | `AckBack(socket, ackId, args)` | 回复对端发起的 EVENT ack（`Ack`/`BinaryAck`，原样回显 ack id） |
-| `EmitToRoom(room, event, args)` | 向房间所有已连接成员广播（按房间内命名空间各编码一次；单 socket 失败不影响其它） |
-| `EmitToNamespace(nsp, event, args)` | 向命名空间所有已连接 socket 广播（未注册 → `UnknownNamespace`） |
+| `EmitToRoom(room, event, args)` | 向房间所有已连接成员广播（纯文本事件按命名空间只编码一次并发出单条 `EngineIoCommand.BroadcastText`；二进制事件按会话顺序发 `SendText` + `SendBinary`） |
+| `EmitToNamespace(nsp, event, args)` | 向命名空间所有已连接 socket 广播，纯文本事件发出单条 `EngineIoCommand.BroadcastText`（未注册 → `UnknownNamespace`） |
 | `Disconnect(socket)` | 发送该命名空间的 Socket.IO `DISCONNECT` 包并移除 socket |
 | `DisconnectEngine(socket, reason)` | 发送 `EngineIoCommand.CloseSession` 并移除该 engine session 所有命名空间 socket |
 | `TakeEngineCommands()` / `TakeOutputs()` | 取走待发命令 / 直接调用产生的输出 |
 | `SocketCount()` / `RoomCount()` / `SocketSid(id)` / `SocketNamespace(id)` / `BadPacketCount()` | 诊断与查询 |
+
+### 高层服务端（`SocketIoServer`）
+
+在支持 `HAS_NET && HAS_THREADS` 的目标上可用。回调类型：
+- `SioConnectHandler = (SocketIoServer, I64, String, String) -> Unit`（`srv, socketId, sid, nsp`）
+- `SioEventHandler = (SocketIoServer, I64, List[IoValue]) -> Unit`
+- `SioDisconnectHandler = (SocketIoServer, I64, String) -> Unit`
+
+| 方法 | 用途 |
+| :--- | :--- |
+| `New(eioOpts, sioOpts)` | 创建由 `EngineIoServer` 与 `SocketIoCore` 驱动的服务端 |
+| `OnConnect(handler)` / `On(event, handler)` / `OnDisconnect(handler)` | 注册回调（在内部锁外执行，支持链式调用） |
+| `Join(socket, room)` / `Leave(socket, room)` | 房间成员管理（回调内可安全重入） |
+| `Emit(socket, event, args)` | 向单个 socket 发送事件（回调内可安全重入） |
+| `ToRoom(room, event, args)` | 纯文本事件通过单条 `BroadcastText` 向房间广播 |
+| `Broadcast(nsp, event, args)` | 纯文本事件通过单条 `BroadcastText` 向命名空间广播 |
+| `Listen(host, port)` / `ListenTls(host, port, cfg)` | 绑定明文 HTTP/WS 或原生 `std.tls` HTTPS/WSS 监听 |
+| `Start()` / `Port()` / `Close()` | 启动事件泵协程、获取监听端口、幂等关闭 |
 
 ### 选项（`SocketIoOptions`）
 
@@ -201,19 +253,19 @@ JSON 层遵循 Lin 0.20.2 升级覆盖契约：解析构建在 `std.json.ParseWi
 
 ## 性能基线
 
-使用隔离官方 **Lin 0.20.2** 工具链在本机 `aarch64-macos` 实测（校验/限制始终生效；结果累加进 kept sink；零 `unsafe`）：
+使用隔离官方 **Lin 0.21.0** 工具链在本机 `aarch64-macos` 实测（校验/限制始终生效；结果累加进 kept sink；零 `unsafe`）：
 
 ```bash
 lin bench . --samples 5 --time 200ms
 ```
 
-| 基准 | 中位数 | allocs/op | 说明 |
-| :--- | ---: | ---: | :--- |
-| `BenchEncodeDecodeEventPacket` | `11.8 us` | 9 | 轮转 8 组多样 EVENT 包（不同 nsp/ack），编码 + 严格解码 |
-| `BenchBinaryPlaceholderExtract16` | `361.3 us` | 283 | 16 个嵌套对象内的 Binary：占位符抽离 + 严格解码重建 |
-| `BenchCoreRoomBroadcast100Members` | `104.0 us` | 29 | 纯 Sans-IO 100 成员房间广播（按命名空间编码一次 + 100 条 `SendText`） |
-| `BenchFormatFloatJsonSamples` | `3.9 us` | 3 | 轮转 8 个覆盖定点/科学计数的浮点 |
-| `BenchJsonParseStringifyRoundTrip` | `41.1 us` | 24 | 4 篇嵌套 JSON 文档解析 + 序列化 |
+| 基准 | 中位数 | B/op | allocs/op | 说明 |
+| :--- | ---: | ---: | ---: | :--- |
+| `BenchEncodeDecodeEventPacket` | `6.6 us` | 527 B | 9 | 轮转 8 组多样 EVENT 包（不同 nsp/ack），编码 + 严格解码 |
+| `BenchBinaryPlaceholderExtract16` | `186.5 us` | 37.9 KB | 282 | 16 个嵌套对象内的 Binary：占位符抽离 + 严格解码重建 |
+| `BenchCoreRoomBroadcast100Members` | `41.9 us` | 5.0 KB | 33 | 纯 Sans-IO 100 成员房间广播（单条 `BroadcastText` 命令，较 104.0 us 提速 2.5×） |
+| `BenchFormatFloatJsonSamples` | `2.0 us` | 110 B | 4 | 轮转 8 个覆盖定点/科学计数的浮点 |
+| `BenchJsonParseStringifyRoundTrip` | `16.0 us` | 2.7 KB | 25 | 4 篇嵌套 JSON 文档解析 + 序列化 |
 
 相对参考软目标（`~5 us` / `~25 us` / `~100 us`）的如实瓶颈说明：
 - `BenchEncodeDecodeEventPacket`（`11.8 us` vs `~5 us`）主要耗时在顶层契约要求的 `std.json.ParseWith` 与 `JsonValue` → `IoValue` 转换（未重复手写词法器）。
@@ -245,8 +297,8 @@ node interop/run.mjs
 
 ## 已知限制
 
-- **依赖别名**：本包通过别名 `engine_io` 依赖 `lin-community/engine-io >=0.1.0`（`engine_io = { pkg = "lin-community/engine-io", version = ">=0.1.0" }`），因为 Lin 导入名不允许连字符；`lin.lock` 固定注册表解析出的提交。
-- 仅服务端：不实现 Socket.IO 客户端、无 Redis/集群 adapter、无连接状态恢复、无自定义 parser 钩子、无 `json-strict` 适配层、不做进程内 TLS 终止、不负责 Engine.IO 握手（由 `engine-io` 负责）。
+- **依赖别名**：本包通过别名 `engine_io` 依赖 `lin-community/engine-io >=0.1.3`（`engine_io = { pkg = "lin-community/engine-io", version = ">=0.1.3" }`），因为 Lin 导入名不允许连字符；`lin.lock` 固定注册表解析出的提交。
+- 仅服务端：不实现 Socket.IO 客户端、无 Redis/集群 adapter、无连接状态恢复、无自定义 parser 钩子、无 `json-strict` 适配层、不负责 Engine.IO 握手（由 `engine-io` 负责）。原生 TLS 1.3 通过 `SocketIoServer.ListenTls` 支持。
 - 单进程：房间、命名空间、socket 与 pending ack 都在单个 Sans-IO `SocketIoCore` 内；横向扩展需外部 adapter（未提供）。
 - 事件队列不在 `SocketIoCore` 内：调用方必须排空 `TakeEngineCommands()`、`TakeOutputs()` 及 `Tick()` 返回值；`engine-io` 提供有界事件/命令通道并在满时上报丢弃计数。
 - 命名空间名必须以 `/` 开头（默认 `"/"`）、不得含 `,`、长度 1..128 字节；房间名受 `maxRoomNameLen` 限制；事件名 1..`maxEventNameLen`；参数个数 `<= maxArgs`。

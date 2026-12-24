@@ -79,6 +79,12 @@ pub fun Main() -> I64 {
 	var delivered: I64 = 0
 	for cmd in cmds {
 		match cmd {
+			.BroadcastText{ sessions; text } => {
+				for session in sessions {
+					Println("session " + session.ToString() + " <- " + text)
+					delivered += 1
+				}
+			}
 			.SendText{ session; text } => {
 				Println("session " + session.ToString() + " <- " + text)
 				delivered += 1

@@ -608,28 +608,41 @@ fun TestRoomsJoinLeaveBroadcast(t: ^testing.Test) {
 		.Ok(_) => {}
 		.Err(e) => t.Fail("EmitToRoom failed: " + e.ToString())
 	}
-	let cmds = TakeCommandTexts(var core)
-	t.Equal(cmds.Len(), 2)
-	var saw1 = false
-	var saw2 = false
-	for c in cmds {
-		if c.0 == 1 {
-			t.Equal(c.1, "2[\"hi\"]")
-			saw1 = true
-		} else if c.0 == 2 {
-			t.Equal(c.1, "2[\"hi\"]")
-			saw2 = true
+	let rawCmds = core.TakeEngineCommands()
+	t.Equal(rawCmds.Len(), 1)
+	match rawCmds[0] {
+		.BroadcastText{ sessions; text } => {
+			t.Equal(text, "2[\"hi\"]")
+			t.Equal(sessions.Len(), 2)
+			var saw1 = false
+			var saw2 = false
+			for sid in sessions {
+				if sid == 1 {
+					saw1 = true
+				} else if sid == 2 {
+					saw2 = true
+				}
+			}
+			t.Assert(saw1 && saw2, "both room members receive broadcast")
 		}
+		_ => t.Fail("expected single BroadcastText command")
 	}
-	t.Assert(saw1 && saw2, "both room members receive broadcast")
 	core.Leave(s1, "r")
 	_ = core.EmitToRoom("r", "hi2", [])
-	let cmds2 = TakeCommandTexts(var core)
-	if cmds2.Len() != 1 {
-		t.Fail("expected only one room member after leave")
+	let rawCmds2 = core.TakeEngineCommands()
+	if rawCmds2.Len() != 1 {
+		t.Fail("expected 1 BroadcastText command after leave")
 	} else {
-		t.Equal(cmds2[0].0, 2)
-		t.Equal(cmds2[0].1, "2[\"hi2\"]")
+		match rawCmds2[0] {
+			.BroadcastText{ sessions; text } => {
+				t.Equal(text, "2[\"hi2\"]")
+				t.Equal(sessions.Len(), 1)
+				if sessions.Len() == 1 {
+					t.Equal(sessions[0], 2)
+				}
+			}
+			_ => t.Fail("expected BroadcastText after leave")
+		}
 	}
 	core.Leave(s2, "r")
 	t.Equal(core.RoomCount(), 0)
@@ -1056,23 +1069,29 @@ fun TestStressSocketIoRoomBroadcastAndAck(t: ^testing.Test) {
 			t.Assert(outA.Len() + outB.Len() + outC.Len() + outD.Len() == 0, "malicious packets produce no valid output")
 		}
 		let cmds = core.TakeEngineCommands()
-		var textCount: I64 = 0
+		var textDeliveries: I64 = 0
+		var bcastCmds: I64 = 0
 		for c in cmds {
 			match c {
 				.SendText{ session: _; text } => {
 					t.Assert(text.Len() > 0, "non-empty command text")
-					textCount += 1
+					textDeliveries += 1
+				}
+				.BroadcastText{ sessions; text } => {
+					t.Assert(text.Len() > 0, "non-empty broadcast text")
+					textDeliveries += sessions.Len()
+					bcastCmds += 1
 				}
 				_ => {}
 			}
 		}
-		// 6 room deliveries per broadcast (+1 for EmitWithAck on every 10th iteration).
+		// 1 BroadcastText command delivering to 6 room members (+1 SendText for EmitWithAck on every 10th iteration).
 		let expected: I64 = if iter % 10 == 0 { 7 } else { 6 }
-		if textCount != expected {
-			t.Fail("iteration " + iter.ToString() + ": expected " + expected.ToString() + " commands, got " + textCount.ToString())
+		if bcastCmds != 1 || textDeliveries != expected {
+			t.Fail("iteration " + iter.ToString() + ": expected bcast=1 deliveries=" + expected.ToString() + ", got bcast=" + bcastCmds.ToString() + " deliveries=" + textDeliveries.ToString())
 			return
 		}
-		validTextCmds += textCount
+		validTextCmds += textDeliveries
 		iter += 1
 	}
 	t.Equal(validTextCmds, 6 * 1000 + 100)
@@ -1101,8 +1120,16 @@ fun TestStressBoundedRoomFanout(t: ^testing.Test) {
 			.Ok(_) => {}
 			.Err(e) => t.Fail("fanout failed: " + e.ToString())
 		}
-		let cmds = TakeCommandTexts(var core)
-		total += cmds.Len()
+		let cmds = core.TakeEngineCommands()
+		t.Equal(cmds.Len(), 1)
+		for c in cmds {
+			match c {
+				.BroadcastText{ sessions; text: _ } => {
+					total += sessions.Len()
+				}
+				_ => t.Fail("expected BroadcastText in fanout stress")
+			}
+		}
 		round += 1
 	}
 	t.Equal(total, 200 * 6)
