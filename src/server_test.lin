@@ -5,7 +5,7 @@
 @file:When(BuildTarget.IS_TEST && BuildTarget.HAS_NET && BuildTarget.HAS_THREADS)
 
 import core.atomic
-import engine_io { EngineIoOptions }
+import engine_io { EngineIoCommand; EngineIoOptions }
 import std.testing
 import std.time
 import ws
@@ -202,4 +202,68 @@ fun TestSocketIoServerLifecycleAndReentrancy(t: ^testing.Test) {
 
 	srv.Close()
 	srv.Close()
+}
+
+@Test
+fun TestSendEngineCommandsBackoffAndSemantics(t: ^testing.Test) {
+	let closedFlag = box atomic.Bool.New(false)
+	let ch = Channel[EngineIoCommand].New(1)
+	let pair = ch.Split()
+	var tx = pair.0
+	let rx = pair.1
+	let cmd1 = EngineIoCommand.SendText{ session: 1; text: "a" }
+	let cmd2 = EngineIoCommand.SendText{ session: 1; text: "b" }
+
+	// Fast path enqueues immediately.
+	SendEngineCommands(tx, [cmd1], closedFlag)
+	t.Equal(rx.Len(), 1)
+
+	// Full channel succeeds once a consumer drains within the backoff window.
+	let done = box atomic.Bool.New(false)
+	_ = spawn {
+		time.SleepMillis(5)
+		_ = rx.TryRecv()
+		(*done).Store(true)
+	}
+	SendEngineCommands(tx, [cmd2], closedFlag)
+	var spin: I64 = 0
+	for spin < 50 && !(*done).Load() {
+		time.SleepMillis(2)
+		spin += 1
+	}
+	t.Assert((*done).Load(), "consumer drained first command")
+	match rx.TryRecv() {
+		.Ok(cmd) => {
+			match cmd {
+				.SendText{ session; text } => {
+					t.Equal(session, 1)
+					t.Equal(text, "b")
+				}
+				_ => t.Fail("expected SendText(b)")
+			}
+		}
+		_ => t.Fail("expected cmd2 to be enqueued after backoff")
+	}
+
+	// Permanently full channel drops within bounded backoff window without hanging.
+	_ = tx.TrySend(cmd1)
+	let start = time.Instant.Now()
+	SendEngineCommands(tx, [cmd2], closedFlag)
+	let elapsedMs = start.Elapsed().AsMillis()
+	t.Assert(elapsedMs >= 40, "full channel waited roughly bounded backoff window")
+	t.Assert(elapsedMs < 1000, "full channel did not hang")
+	t.Equal(rx.Len(), 1)
+
+	// Closed flag aborts immediately without enqueuing.
+	_ = rx.TryRecv()
+	(*closedFlag).Store(true)
+	SendEngineCommands(tx, [cmd1, cmd2], closedFlag)
+	t.Equal(rx.Len(), 0)
+
+	// Closed channel aborts immediately without waiting.
+	(*closedFlag).Store(false)
+	tx.Close()
+	let closeStart = time.Instant.Now()
+	SendEngineCommands(tx, [cmd1, cmd2], closedFlag)
+	t.Assert(closeStart.Elapsed().AsMillis() < 200, "closed channel returned immediately")
 }

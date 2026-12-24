@@ -8,6 +8,7 @@
 
 import core.atomic
 import engine_io { EngineIoCommand; EngineIoError; EngineIoEvent; EngineIoOptions; EngineIoServer }
+import std.runtime
 import std.time
 import std.tls
 
@@ -40,21 +41,47 @@ fun MapEngineError(e: EngineIoError) -> SocketIoError {
 	SocketIoError.New(kind, e.ToString())
 }
 
-fun SendEngineCommands(cmdTx: Sender[EngineIoCommand], cmds: List[EngineIoCommand], closedFlag: ^atomic.Bool) {
-	var i: I64 = 0
-	for i < cmds.Len() {
-		let cmd = cmds[i]
-		var tries: I64 = 0
-		for tries < 50 && !(*closedFlag).Load() {
-			match cmdTx.TrySend(cmd) {
-				.Ok => break
-				.Closed => return
-				.Full => {
-					time.SleepMillis(1)
-					tries += 1
+/// Attempts to enqueue `cmd` with bounded cooperative-yield + exponential sleep backoff
+/// (`Yield` x2, then `1 -> 2 -> 4 -> 8 ms` capped at `50ms` total).
+/// Returns `false` if sending should abort early (`closedFlag` set or channel closed).
+/// When the `50ms` budget is exhausted on a full channel, drops `cmd` and returns `true`
+/// so callers preserve prior per-command drop semantics without deadlocking.
+fun SendEngineCommand(cmdTx: Sender[EngineIoCommand], cmd: EngineIoCommand, closedFlag: ^atomic.Bool) -> Bool {
+	let maxWaitMs: I64 = 50
+	let maxYields: I64 = 2
+	let maxBackoffMs: I64 = 8
+	var yields: I64 = 0
+	var delayMs: I64 = 1
+	var waitedMs: I64 = 0
+	for !(*closedFlag).Load() {
+		match cmdTx.TrySend(cmd) {
+			.Ok => return true
+			.Closed => return false
+			.Full => {
+				if waitedMs >= maxWaitMs { return true }
+				if yields < maxYields {
+					runtime.Yield()
+					yields += 1
+				} else {
+					let remaining = maxWaitMs - waitedMs
+					let sleepMs = if delayMs < remaining { delayMs } else { remaining }
+					time.SleepMillis(sleepMs)
+					waitedMs += sleepMs
+					if delayMs < maxBackoffMs {
+						let doubled = delayMs * 2
+						delayMs = if doubled < maxBackoffMs { doubled } else { maxBackoffMs }
+					}
 				}
 			}
 		}
+	}
+	false
+}
+
+fun SendEngineCommands(cmdTx: Sender[EngineIoCommand], cmds: List[EngineIoCommand], closedFlag: ^atomic.Bool) {
+	var i: I64 = 0
+	for i < cmds.Len() {
+		if !SendEngineCommand(cmdTx, cmds[i], closedFlag) { return }
 		i += 1
 	}
 }

@@ -1,6 +1,6 @@
 [package]
 name = "socket-io"
-version = "0.1.4"
+version = "0.1.5"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin Socket.IO protocol v5 server event layer: namespaces, rooms, events, acknowledgements, binary events, high-level SocketIoServer, and a deterministic Sans-IO core."
