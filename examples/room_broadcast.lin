@@ -1,0 +1,97 @@
+//! Deterministic Sans-IO room broadcast example for `socket-io`.
+//!
+//! Check from the package root:
+//!   lin check --deny-warnings examples/room_broadcast.lin
+
+import engine_io { EngineIoEvent }
+// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-081 (hyphenated package name fails PKG009 for `import socket_io`).
+import src { IoValue; SocketIoCore; SocketIoOptions }
+
+pub fun Main() -> I64 {
+	var core = match SocketIoCore.New(SocketIoOptions.Default()) {
+		.Ok(c) => c
+		.Err(e) => {
+			Println("core init failed: " + e.ToString())
+			return 1
+		}
+	}
+
+	// Simulate two Engine.IO sessions connecting to default namespace "/"
+	var now: I64 = 0
+	let connect1 = EngineIoEvent.MessageText{ session: 1; text: "0" }
+	let connect2 = EngineIoEvent.MessageText{ session: 2; text: "0" }
+	let outs1 = core.HandleEngineEvent(connect1, now)
+	let outs2 = core.HandleEngineEvent(connect2, now)
+
+	var sock1: I64 = 0
+	var sock2: I64 = 0
+	for o in outs1 {
+		match o {
+			.SocketConnected{ socket; sid: _; nsp: _; auth: _ } => {
+				sock1 = socket
+			}
+			_ => {}
+		}
+	}
+	for o in outs2 {
+		match o {
+			.SocketConnected{ socket; sid: _; nsp: _; auth: _ } => {
+				sock2 = socket
+			}
+			_ => {}
+		}
+	}
+
+	if sock1 == 0 || sock2 == 0 {
+		Println("failed to connect simulated sockets")
+		return 1
+	}
+
+	// Join both sockets into the "lobby" room and broadcast one chat message
+	match core.Join(sock1, "lobby") {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("join sock1 failed: " + e.ToString())
+			return 1
+		}
+	}
+	match core.Join(sock2, "lobby") {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("join sock2 failed: " + e.ToString())
+			return 1
+		}
+	}
+
+	// Drain initial CONNECT response commands
+	_ = core.TakeEngineCommands()
+
+	let msgArgs: List[IoValue] = [IoValue.Str("welcome to lobby")]
+	match core.EmitToRoom("lobby", "chat", msgArgs) {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("broadcast failed: " + e.ToString())
+			return 1
+		}
+	}
+
+	let cmds = core.TakeEngineCommands()
+	var delivered: I64 = 0
+	for cmd in cmds {
+		match cmd {
+			.SendText{ session; text } => {
+				Println("session " + session.ToString() + " <- " + text)
+				delivered += 1
+			}
+			_ => {}
+		}
+	}
+
+	// EmitToRoom encodes once per namespace and sends to both room members
+	Println("sockets=" + core.SocketCount().ToString() + " rooms=" + core.RoomCount().ToString() + " delivered=" + delivered.ToString())
+	if delivered == 2 {
+		0
+	} else {
+		1
+	}
+}

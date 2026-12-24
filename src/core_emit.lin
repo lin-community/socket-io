@@ -1,0 +1,262 @@
+//! Room membership, outbound event/ack encoding, and room/namespace broadcast.
+
+def SocketIoCore {
+	pub fun Join(var self, socket: I64, room: String) -> Unit ! SocketIoError {
+		if !self.sockets.Has(socket) { return .Ok(.()) }
+		if room.Len() > self.opts.maxRoomNameLen {
+			return .Err(SocketIoError.New(.Limit, "room name exceeds maxRoomNameLen"))
+		}
+		let rset = match self.socketRooms.Get(socket) {
+			.Some(m) => m
+			.None => {
+				let m: Map[String, Bool] = [:]
+				m
+			}
+		}
+		if rset.Has(room) { return .Ok(.()) }
+		if rset.Len() >= self.opts.maxRoomsPerSocket {
+			return .Err(SocketIoError.New(.Limit, "max rooms per socket exceeded"))
+		}
+		rset.Set(room, true)
+		self.socketRooms.Set(socket, rset)
+		let roomMembers = match self.rooms.Get(room) {
+			.Some(m) => m
+			.None => {
+				let m: Map[I64, Bool] = [:]
+				m
+			}
+		}
+		roomMembers.Set(socket, true)
+		self.rooms.Set(room, roomMembers)
+		.Ok(.())
+	}
+
+	pub fun Leave(var self, socket: I64, room: String) {
+		match self.socketRooms.Get(socket) {
+			.Some(rset) => {
+				if rset.Has(room) {
+					_ = rset.Delete(room)
+					if rset.Len() == 0 {
+						_ = self.socketRooms.Delete(socket)
+					} else {
+						self.socketRooms.Set(socket, rset)
+					}
+					match self.rooms.Get(room) {
+						.Some(members) => {
+							_ = members.Delete(socket)
+							if members.Len() == 0 {
+								_ = self.rooms.Delete(room)
+							} else {
+								self.rooms.Set(room, members)
+							}
+						}
+						.None => {}
+					}
+				}
+			}
+			.None => {}
+		}
+	}
+
+	fun ValidateEmitArgs(self, event: String, args: List[IoValue]) -> Unit ! SocketIoError {
+		if event.Len() == 0 || event.Len() > self.opts.maxEventNameLen {
+			return .Err(SocketIoError.New(.Limit, "event name length out of range"))
+		}
+		if args.Len() > self.opts.maxArgs {
+			return .Err(SocketIoError.New(.Limit, "too many event args"))
+		}
+		var i: I64 = 0
+		for i < args.Len() {
+			if !IoValueDepthWithin(args[i], self.opts.maxJsonDepth, 0) {
+				return .Err(SocketIoError.New(.Limit, "event args exceed maxJsonDepth"))
+			}
+			i += 1
+		}
+		.Ok(.())
+	}
+
+	fun EncodeForSend(self, p: SioPacket) -> struct(String, List[List[U8]]) ! SocketIoError {
+		let encoded = match EncodeSioPacket(p) {
+			.Ok(v) => v
+			.Err(e) => return .Err(e)
+		}
+		if encoded.1.Len() > self.opts.maxAttachments {
+			return .Err(SocketIoError.New(.Limit, "too many binary attachments"))
+		}
+		var total = encoded.0.Len()
+		var i: I64 = 0
+		for i < encoded.1.Len() {
+			total += encoded.1[i].Len()
+			i += 1
+		}
+		if total > self.opts.maxPacketBytes {
+			return .Err(SocketIoError.New(.TooLarge, "packet exceeds maxPacketBytes"))
+		}
+		.Ok(encoded)
+	}
+
+	fun ConnectedState(self, socket: I64) -> ?SocketState {
+		match self.sockets.Get(socket) {
+			.Some(st) => {
+				if st.connected && !st.disconnected { return .Some(st) }
+				.None
+			}
+			.None => .None
+		}
+	}
+
+	pub fun Emit(var self, socket: I64, event: String, args: List[IoValue]) -> Unit ! SocketIoError {
+		let st = match self.ConnectedState(socket) {
+			.Some(v) => v
+			.None => return .Err(SocketIoError.New(.NotConnected, "socket is not connected"))
+		}
+		try self.ValidateEmitArgs(event, args)
+		let data = BuildEventData(event, args)
+		let kind: SioPacketKind = if IoValueHasBinary(data) { .BinaryEvent } else { .Event }
+		let pkt = SioPacket{
+			kind: kind
+			nsp: st.nsp
+			ackId: .None
+			data: data
+		}
+		let enc = try self.EncodeForSend(pkt)
+		self.SendEncoded(st.engineSession, enc)
+		.Ok(.())
+	}
+
+	pub fun EmitWithAck(var self, socket: I64, event: String, args: List[IoValue], timeoutMs: I64, nowMs: I64) -> U64 ! SocketIoError {
+		let st = match self.ConnectedState(socket) {
+			.Some(v) => v
+			.None => return .Err(SocketIoError.New(.NotConnected, "socket is not connected"))
+		}
+		try self.ValidateEmitArgs(event, args)
+		let ackId = self.nextAckId
+		if ackId > SIO_MAX_ACK_ID {
+			return .Err(SocketIoError.New(.Limit, "ack id space exhausted"))
+		}
+		let data = BuildEventData(event, args)
+		let kind: SioPacketKind = if IoValueHasBinary(data) { .BinaryEvent } else { .Event }
+		let pkt = SioPacket{
+			kind: kind
+			nsp: st.nsp
+			ackId: .Some(ackId)
+			data: data
+		}
+		let enc = try self.EncodeForSend(pkt)
+		self.nextAckId += 1u64
+		self.SendEncoded(st.engineSession, enc)
+		let amap = match self.pendingAcks.Get(socket) {
+			.Some(m) => m
+			.None => {
+				let m: Map[I64, PendingAck] = [:]
+				m
+			}
+		}
+		amap.Set(ackId as I64, PendingAck{ nsp: st.nsp; deadlineMs: nowMs + timeoutMs })
+		self.pendingAcks.Set(socket, amap)
+		.Ok(ackId)
+	}
+
+	pub fun AckBack(var self, socket: I64, ackId: U64, args: List[IoValue]) -> Unit ! SocketIoError {
+		let st = match self.ConnectedState(socket) {
+			.Some(v) => v
+			.None => return .Err(SocketIoError.New(.NotConnected, "socket is not connected"))
+		}
+		if args.Len() > self.opts.maxArgs {
+			return .Err(SocketIoError.New(.Limit, "too many ack args"))
+		}
+		let argsCopy: List[IoValue] = []
+		var i: I64 = 0
+		for i < args.Len() {
+			if !IoValueDepthWithin(args[i], self.opts.maxJsonDepth, 0) {
+				return .Err(SocketIoError.New(.Limit, "ack args exceed maxJsonDepth"))
+			}
+			argsCopy.Push(args[i])
+			i += 1
+		}
+		let data = IoValue.Arr(argsCopy)
+		let kind: SioPacketKind = if IoValueHasBinary(data) { .BinaryAck } else { .Ack }
+		let pkt = SioPacket{
+			kind: kind
+			nsp: st.nsp
+			ackId: .Some(ackId)
+			data: data
+		}
+		let enc = try self.EncodeForSend(pkt)
+		self.SendEncoded(st.engineSession, enc)
+		.Ok(.())
+	}
+
+	fun BroadcastEvent(var self, ids: List[I64], event: String, args: List[IoValue]) {
+		match self.ValidateEmitArgs(event, args) {
+			.Ok(_) => {}
+			.Err(_) => return
+		}
+		let data = BuildEventData(event, args)
+		let kind: SioPacketKind = if IoValueHasBinary(data) { .BinaryEvent } else { .Event }
+		let cacheNsps: List[String] = []
+		let cacheEncs: List[struct(String, List[List[U8]])] = []
+		for id in ids {
+			match self.ConnectedState(id) {
+				.Some(st) => {
+					var found: I64 = -1
+					var ci: I64 = 0
+					for ci < cacheNsps.Len() {
+						if cacheNsps[ci] == st.nsp {
+							found = ci
+							break
+						}
+						ci += 1
+					}
+					if found < 0 {
+						let pkt = SioPacket{
+							kind: kind
+							nsp: st.nsp
+							ackId: .None
+							data: data
+						}
+						match self.EncodeForSend(pkt) {
+							.Ok(enc) => {
+								cacheNsps.Push(st.nsp)
+								cacheEncs.Push(enc)
+								found = cacheNsps.Len() - 1
+							}
+							.Err(_) => {}
+						}
+					}
+					if found >= 0 {
+						let enc = cacheEncs[found]
+						self.SendEncoded(st.engineSession, enc)
+					}
+				}
+				.None => {}
+			}
+		}
+	}
+
+	pub fun EmitToRoom(var self, room: String, event: String, args: List[IoValue]) -> Unit ! SocketIoError {
+		let members = match self.rooms.Get(room) {
+			.Some(m) => m
+			.None => return .Ok(.())
+		}
+		let ids = members.Keys()
+		self.BroadcastEvent(ids, event, args)
+		.Ok(.())
+	}
+
+	pub fun EmitToNamespace(var self, nsp: String, event: String, args: List[IoValue]) -> Unit ! SocketIoError {
+		if !self.namespaces.Has(nsp) {
+			return .Err(SocketIoError.New(.UnknownNamespace, "unknown namespace: " + nsp))
+		}
+		let members = match self.namespaces.Get(nsp) {
+			.Some(m) => m
+			.None => {
+				let m: Map[I64, Bool] = [:]
+				m
+			}
+		}
+		let ids = members.Keys()
+		self.BroadcastEvent(ids, event, args)
+		.Ok(.())
+	}
+}

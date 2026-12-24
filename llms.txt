@@ -18,19 +18,6 @@ Deterministic Sans-IO Socket.IO v5 core state machine (no IO, no clock, no globa
 - `pub struct SocketIoCore { /* private fields */ }`
 - `pub fun SocketIoCore.New(opts: SocketIoOptions) -> Result[SocketIoCore,SocketIoError]` — Creates a core with default namespace `"/"` registered.
 - `pub fun SocketIoCore.RegisterNamespace(var self, nsp: String) -> Result[Unit,SocketIoError]` — Registers a namespace; registering `"/"` again is a no-op.
-- `pub fun SocketIoCore.HandleEngineEvent(var self, ev: EngineIoEvent, nowMs: I64) -> List[SocketIoOutput]` — Processes one Engine.IO event and returns outputs generated for this event.
-- `pub fun SocketIoCore.Tick(var self, nowMs: I64) -> List[SocketIoOutput]` — Emits `AckTimeout` outputs for expired pending acknowledgements.
-- `pub fun SocketIoCore.Accept(var self, socket: I64) -> Result[Unit,SocketIoError]` — Accepts a pending connection when `requireAccept` is enabled and sends the CONNECT response.
-- `pub fun SocketIoCore.Reject(var self, socket: I64, message: String) -> Result[Unit,SocketIoError]` — Rejects a pending connection: sends CONNECT_ERROR and removes the socket.
-- `pub fun SocketIoCore.Join(var self, socket: I64, room: String) -> Result[Unit,SocketIoError]`
-- `pub fun SocketIoCore.Leave(var self, socket: I64, room: String)`
-- `pub fun SocketIoCore.Emit(var self, socket: I64, event: String, args: List[IoValue]) -> Result[Unit,SocketIoError]`
-- `pub fun SocketIoCore.EmitWithAck(var self, socket: I64, event: String, args: List[IoValue], timeoutMs: I64, nowMs: I64) -> Result[U64,SocketIoError]`
-- `pub fun SocketIoCore.AckBack(var self, socket: I64, ackId: U64, args: List[IoValue]) -> Result[Unit,SocketIoError]`
-- `pub fun SocketIoCore.EmitToRoom(var self, room: String, event: String, args: List[IoValue]) -> Result[Unit,SocketIoError]`
-- `pub fun SocketIoCore.EmitToNamespace(var self, nsp: String, event: String, args: List[IoValue]) -> Result[Unit,SocketIoError]`
-- `pub fun SocketIoCore.Disconnect(var self, socket: I64)`
-- `pub fun SocketIoCore.DisconnectEngine(var self, socket: I64, reason: String)`
 - `pub fun SocketIoCore.TakeEngineCommands(var self) -> List[EngineIoCommand]`
 - `pub fun SocketIoCore.TakeOutputs(var self) -> List[SocketIoOutput]`
 - `pub fun SocketIoCore.SocketCount(self) -> I64`
@@ -38,6 +25,19 @@ Deterministic Sans-IO Socket.IO v5 core state machine (no IO, no clock, no globa
 - `pub fun SocketIoCore.SocketSid(self, socket: I64) -> String`
 - `pub fun SocketIoCore.SocketNamespace(self, socket: I64) -> String`
 - `pub fun SocketIoCore.BadPacketCount(self) -> I64`
+- `pub fun SocketIoCore.HandleEngineEvent(var self, ev: EngineIoEvent, nowMs: I64) -> List[SocketIoOutput]` — Processes one Engine.IO event and returns outputs generated for this event.
+- `pub fun SocketIoCore.Tick(var self, nowMs: I64) -> List[SocketIoOutput]` — Emits `AckTimeout` outputs for expired pending acknowledgements.
+- `pub fun SocketIoCore.Accept(var self, socket: I64) -> Result[Unit,SocketIoError]` — Accepts a pending connection when `requireAccept` is enabled and sends the CONNECT response.
+- `pub fun SocketIoCore.Reject(var self, socket: I64, message: String) -> Result[Unit,SocketIoError]` — Rejects a pending connection: sends CONNECT_ERROR and removes the socket.
+- `pub fun SocketIoCore.Disconnect(var self, socket: I64)`
+- `pub fun SocketIoCore.DisconnectEngine(var self, socket: I64, reason: String)`
+- `pub fun SocketIoCore.Join(var self, socket: I64, room: String) -> Result[Unit,SocketIoError]`
+- `pub fun SocketIoCore.Leave(var self, socket: I64, room: String)`
+- `pub fun SocketIoCore.Emit(var self, socket: I64, event: String, args: List[IoValue]) -> Result[Unit,SocketIoError]`
+- `pub fun SocketIoCore.EmitWithAck(var self, socket: I64, event: String, args: List[IoValue], timeoutMs: I64, nowMs: I64) -> Result[U64,SocketIoError]`
+- `pub fun SocketIoCore.AckBack(var self, socket: I64, ackId: U64, args: List[IoValue]) -> Result[Unit,SocketIoError]`
+- `pub fun SocketIoCore.EmitToRoom(var self, room: String, event: String, args: List[IoValue]) -> Result[Unit,SocketIoError]`
+- `pub fun SocketIoCore.EmitToNamespace(var self, nsp: String, event: String, args: List[IoValue]) -> Result[Unit,SocketIoError]`
 - `pub fun Main() -> I64`
 - `pub fun ParseJson(s: String, maxDepth: I64) -> Result[IoValue,SocketIoError]` — Parses a strict RFC 8259 JSON value into `IoValue` (object key order follows `std.json` Map
 - `pub fun StringifyJson(v: IoValue) -> Result[String,SocketIoError]` — Serializes `IoValue` to compact JSON (no whitespace). Object entries keep list order.

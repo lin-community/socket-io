@@ -1,0 +1,412 @@
+//! Inbound Engine.IO event dispatch, connection accept/reject, ack timeout ticks, and disconnects.
+
+import engine_io { EngineIoCommand; EngineIoEvent }
+
+def SocketIoCore {
+	fun HandleConnect(var self, session: I64, p: SioPacket, out: List[SocketIoOutput]) {
+		let nsp = p.nsp
+		if !self.namespaces.Has(nsp) {
+			let entries: List[IoEntry] = [IoEntry{ key: "message"; val: IoValue.Str("Invalid namespace") }]
+			let errPkt = SioPacket{
+				kind: .ConnectError
+				nsp: nsp
+				ackId: .None
+				data: IoValue.Obj(entries)
+			}
+			match EncodeSioPacket(errPkt) {
+				.Ok(enc) => self.SendText(session, enc.0)
+				.Err(_) => {
+					self.badPackets += 1
+				}
+			}
+			out.Push(SocketIoOutput.ConnectRejected{ socket: 0; nsp: nsp; message: "Invalid namespace" })
+			return
+		}
+		match self.sessionToSockets.Get(session) {
+			.Some(ids) => {
+				for id in ids {
+					match self.sockets.Get(id) {
+						.Some(st) => {
+							if st.nsp == nsp { return }
+						}
+						.None => {}
+					}
+				}
+			}
+			.None => {}
+		}
+		let socket = self.nextSocket
+		self.nextSocket += 1
+		let sid = GenerateSioSid()
+		let connected = !self.opts.requireAccept
+		let auth = p.data
+		self.sockets.Set(socket, SocketState{
+			sid: sid
+			engineSession: session
+			nsp: nsp
+			connected: connected
+			disconnected: false
+		})
+		match self.namespaces.Get(nsp) {
+			.Some(members) => {
+				members.Set(socket, true)
+				self.namespaces.Set(nsp, members)
+			}
+			.None => {}
+		}
+		match self.sessionToSockets.Get(session) {
+			.Some(ids) => {
+				ids.Push(socket)
+				self.sessionToSockets.Set(session, ids)
+			}
+			.None => {
+				let ids: List[I64] = [socket]
+				self.sessionToSockets.Set(session, ids)
+			}
+		}
+		if self.opts.requireAccept {
+			self.pendingAccept.Set(socket, PendingAccept{ engineSession: session; nsp: nsp; auth: auth })
+		} else {
+			self.SendConnectResponse(session, sid, nsp)
+		}
+		out.Push(SocketIoOutput.SocketConnected{
+			socket: socket
+			sid: sid
+			nsp: nsp
+			auth: auth
+		})
+	}
+
+	fun HandleMessageText(var self, session: I64, text: String, out: List[SocketIoOutput], nowMs: I64) {
+		if text.Len() > self.opts.maxPacketBytes {
+			_ = self.pendingBinary.Delete(session)
+			self.badPackets += 1
+			return
+		}
+		let startsBinary = text.Len() > 0 && (text.ByteAt(0) == b'5' || text.ByteAt(0) == b'6')
+		if self.pendingBinary.Has(session) && !startsBinary {
+			_ = self.pendingBinary.Delete(session)
+			self.badPackets += 1
+		}
+		let header = match ScanSioHeader(text, self.opts.maxAttachments, self.opts.maxJsonDepth) {
+			.Ok(h) => h
+			.Err(_) => {
+				self.badPackets += 1
+				return
+			}
+		}
+		if header.kind == .BinaryEvent || header.kind == .BinaryAck {
+			if self.pendingBinary.Has(session) {
+				_ = self.pendingBinary.Delete(session)
+			}
+			let atts: List[List[U8]] = []
+			self.pendingBinary.Set(session, PendingBinary{
+				rawText: text
+				expected: header.attachmentCount
+				attachments: atts
+				bytes: 0
+			})
+			return
+		}
+		let pkt = SioPacket{
+			kind: header.kind
+			nsp: header.nsp
+			ackId: header.ackId
+			data: header.data
+		}
+		self.DispatchClientPacket(session, pkt, out, nowMs)
+	}
+
+	fun HandleMessageBinary(var self, session: I64, data: List[U8], out: List[SocketIoOutput], nowMs: I64) {
+		var pb = match self.pendingBinary.Get(session) {
+			.Some(v) => v
+			.None => {
+				self.badPackets += 1
+				return
+			}
+		}
+		if pb.bytes + data.Len() > self.opts.maxPacketBytes {
+			_ = self.pendingBinary.Delete(session)
+			self.badPackets += 1
+			return
+		}
+		pb.bytes += data.Len()
+		pb.attachments.Push(data)
+		if pb.attachments.Len() < pb.expected {
+			self.pendingBinary.Set(session, pb)
+			return
+		}
+		_ = self.pendingBinary.Delete(session)
+		let pkt = match DecodeSioPacket(pb.rawText, pb.attachments, self.opts.maxAttachments, self.opts.maxJsonDepth) {
+			.Ok(p) => p
+			.Err(_) => {
+				self.badPackets += 1
+				return
+			}
+		}
+		if pkt.kind != .BinaryEvent && pkt.kind != .BinaryAck {
+			self.badPackets += 1
+			return
+		}
+		self.DispatchClientPacket(session, pkt, out, nowMs)
+	}
+
+	fun DispatchClientPacket(var self, session: I64, p: SioPacket, out: List[SocketIoOutput], nowMs: I64) {
+		if p.kind == .Connect {
+			self.HandleConnect(session, p, out)
+			return
+		}
+		if !self.SessionHasAnySocket(session) {
+			self.PushCommand(EngineIoCommand.CloseSession{ session: session; reason: "protocol error" })
+			out.Push(SocketIoOutput.Disconnected{ socket: 0; nsp: "/"; reason: "protocol error" })
+			return
+		}
+		let sock = self.FindConnectedSocket(session, p.nsp)
+		if sock == 0 {
+			self.badPackets += 1
+			return
+		}
+		match p.kind {
+			.Event | .BinaryEvent => {
+				let ev = match ExtractEventArgs(p.data) {
+					.Some(v) => v
+					.None => {
+						self.badPackets += 1
+						return
+					}
+				}
+				if ev.name.Len() == 0 || ev.name.Len() > self.opts.maxEventNameLen || ev.args.Len() > self.opts.maxArgs {
+					self.badPackets += 1
+					return
+				}
+				out.Push(SocketIoOutput.Event{
+					socket: sock
+					nsp: p.nsp
+					event: ev.name
+					args: ev.args
+					ackId: p.ackId
+				})
+			}
+			.Ack | .BinaryAck => {
+				let ackId = match p.ackId {
+					.Some(v) => v
+					.None => {
+						self.badPackets += 1
+						return
+					}
+				}
+				let args = match ExtractArrayArgs(p.data) {
+					.Some(v) => v
+					.None => {
+						self.badPackets += 1
+						return
+					}
+				}
+				var found = false
+				var nspSaved = ""
+				match self.pendingAcks.Get(sock) {
+					.Some(amap) => {
+						match amap.Get(ackId as I64) {
+							.Some(pa) => {
+								nspSaved = pa.nsp
+								_ = amap.Delete(ackId as I64)
+								if amap.Len() == 0 {
+									_ = self.pendingAcks.Delete(sock)
+								} else {
+									self.pendingAcks.Set(sock, amap)
+								}
+								found = true
+							}
+							.None => {}
+						}
+					}
+					.None => {}
+				}
+				if found {
+					out.Push(SocketIoOutput.Ack{
+						socket: sock
+						nsp: nspSaved
+						ackId: ackId
+						args: args
+					})
+				}
+			}
+			.Disconnect => {
+				let nsp = p.nsp
+				self.RemoveSocket(sock)
+				out.Push(SocketIoOutput.Disconnected{ socket: sock; nsp: nsp; reason: "client disconnect" })
+			}
+			.ConnectError => {
+				self.badPackets += 1
+			}
+			.Connect => {}
+		}
+		_ = nowMs
+	}
+
+	fun HandleEngineDisconnected(var self, session: I64, reason: String, out: List[SocketIoOutput]) {
+		let ids: List[I64] = []
+		match self.sessionToSockets.Get(session) {
+			.Some(list) => {
+				for id in list {
+					ids.Push(id)
+				}
+			}
+			.None => {}
+		}
+		for id in ids {
+			let nsp = match self.sockets.Get(id) {
+				.Some(st) => st.nsp
+				.None => "/"
+			}
+			self.RemoveSocket(id)
+			out.Push(SocketIoOutput.Disconnected{ socket: id; nsp: nsp; reason: reason })
+		}
+		_ = self.sessionToSockets.Delete(session)
+		_ = self.pendingBinary.Delete(session)
+	}
+
+	/// Processes one Engine.IO event and returns outputs generated for this event.
+	pub fun HandleEngineEvent(var self, ev: EngineIoEvent, nowMs: I64) -> List[SocketIoOutput] {
+		let out: List[SocketIoOutput] = []
+		match ev {
+			.Connected{ session: _; sid: _; transport: _ } => {}
+			.MessageText{ session; text } => {
+				self.HandleMessageText(session, text, out, nowMs)
+			}
+			.MessageBinary{ session; data } => {
+				self.HandleMessageBinary(session, data, out, nowMs)
+			}
+			.Disconnected{ session; reason } => {
+				self.HandleEngineDisconnected(session, reason, out)
+			}
+		}
+		out
+	}
+
+	/// Emits `AckTimeout` outputs for expired pending acknowledgements.
+	pub fun Tick(var self, nowMs: I64) -> List[SocketIoOutput] {
+		let out: List[SocketIoOutput] = []
+		let due: List[AckDue] = []
+		let socks = self.pendingAcks.Keys()
+		for s in socks {
+			match self.pendingAcks.Get(s) {
+				.Some(amap) => {
+					for aid, pa in amap {
+						if pa.deadlineMs <= nowMs {
+							due.Push(AckDue{ socket: s; ackId: aid as U64; nsp: pa.nsp })
+						}
+					}
+				}
+				.None => {}
+			}
+		}
+		for d in due {
+			match self.pendingAcks.Get(d.socket) {
+				.Some(amap) => {
+					_ = amap.Delete(d.ackId as I64)
+					if amap.Len() == 0 {
+						_ = self.pendingAcks.Delete(d.socket)
+					} else {
+						self.pendingAcks.Set(d.socket, amap)
+					}
+				}
+				.None => {}
+			}
+			out.Push(SocketIoOutput.AckTimeout{ socket: d.socket; nsp: d.nsp; ackId: d.ackId })
+		}
+		out
+	}
+
+	/// Accepts a pending connection when `requireAccept` is enabled and sends the CONNECT response.
+	pub fun Accept(var self, socket: I64) -> Unit ! SocketIoError {
+		if !self.opts.requireAccept { return .Ok(.()) }
+		match self.pendingAccept.Get(socket) {
+			.Some(pa) => {
+				_ = self.pendingAccept.Delete(socket)
+				match self.sockets.Get(socket) {
+					.Some(st) => {
+						let updated = SocketState{
+							sid: st.sid
+							engineSession: st.engineSession
+							nsp: st.nsp
+							connected: true
+							disconnected: false
+						}
+						self.sockets.Set(socket, updated)
+						self.SendConnectResponse(pa.engineSession, st.sid, pa.nsp)
+					}
+					.None => {}
+				}
+				.Ok(.())
+			}
+			.None => .Ok(.())
+		}
+	}
+
+	/// Rejects a pending connection: sends CONNECT_ERROR and removes the socket.
+	pub fun Reject(var self, socket: I64, message: String) -> Unit ! SocketIoError {
+		if message.Len() == 0 {
+			return .Err(SocketIoError.New(.BadPacket, "reject message must be non-empty"))
+		}
+		let pa = match self.pendingAccept.Get(socket) {
+			.Some(v) => v
+			.None => return .Ok(.())
+		}
+		self.RemoveSocket(socket)
+		let entries: List[IoEntry] = [IoEntry{ key: "message"; val: IoValue.Str(message) }]
+		let pkt = SioPacket{
+			kind: .ConnectError
+			nsp: pa.nsp
+			ackId: .None
+			data: IoValue.Obj(entries)
+		}
+		match EncodeSioPacket(pkt) {
+			.Ok(enc) => self.SendText(pa.engineSession, enc.0)
+			.Err(_) => {
+				self.badPackets += 1
+			}
+		}
+		self.PushOut(SocketIoOutput.ConnectRejected{ socket: socket; nsp: pa.nsp; message: message })
+		.Ok(.())
+	}
+
+	pub fun Disconnect(var self, socket: I64) {
+		let st = match self.sockets.Get(socket) {
+			.Some(v) => v
+			.None => return
+		}
+		let text = if st.nsp == "/" { "1" } else { "1" + st.nsp + "," }
+		self.SendText(st.engineSession, text)
+		self.RemoveSocket(socket)
+		self.PushOut(SocketIoOutput.Disconnected{ socket: socket; nsp: st.nsp; reason: "server disconnect" })
+	}
+
+	pub fun DisconnectEngine(var self, socket: I64, reason: String) {
+		let st = match self.sockets.Get(socket) {
+			.Some(v) => v
+			.None => return
+		}
+		let session = st.engineSession
+		self.PushCommand(EngineIoCommand.CloseSession{ session: session; reason: reason })
+		let ids: List[I64] = []
+		match self.sessionToSockets.Get(session) {
+			.Some(list) => {
+				for id in list {
+					ids.Push(id)
+				}
+			}
+			.None => {}
+		}
+		for id in ids {
+			let nsp = match self.sockets.Get(id) {
+				.Some(s) => s.nsp
+				.None => "/"
+			}
+			self.RemoveSocket(id)
+			self.PushOut(SocketIoOutput.Disconnected{ socket: id; nsp: nsp; reason: reason })
+		}
+		_ = self.sessionToSockets.Delete(session)
+		_ = self.pendingBinary.Delete(session)
+	}
+}
