@@ -1,0 +1,64 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src` [Requires: `HAS_NET`]
+Deterministic Sans-IO Socket.IO v5 core state machine (no IO, no clock, no globals).
+- `pub struct SocketIoCore { /* private fields */ }`
+- `pub fun SocketIoCore.New(opts: SocketIoOptions) -> Result[SocketIoCore,SocketIoError]` — Creates a core with default namespace `"/"` registered.
+- `pub fun SocketIoCore.RegisterNamespace(var self, nsp: String) -> Result[Unit,SocketIoError]` — Registers a namespace; registering `"/"` again is a no-op.
+- `pub fun SocketIoCore.HandleEngineEvent(var self, ev: EngineIoEvent, nowMs: I64) -> List[SocketIoOutput]` — Processes one Engine.IO event and returns outputs generated for this event.
+- `pub fun SocketIoCore.Tick(var self, nowMs: I64) -> List[SocketIoOutput]` — Emits `AckTimeout` outputs for expired pending acknowledgements.
+- `pub fun SocketIoCore.Accept(var self, socket: I64) -> Result[Unit,SocketIoError]` — Accepts a pending connection when `requireAccept` is enabled and sends the CONNECT response.
+- `pub fun SocketIoCore.Reject(var self, socket: I64, message: String) -> Result[Unit,SocketIoError]` — Rejects a pending connection: sends CONNECT_ERROR and removes the socket.
+- `pub fun SocketIoCore.Join(var self, socket: I64, room: String) -> Result[Unit,SocketIoError]`
+- `pub fun SocketIoCore.Leave(var self, socket: I64, room: String)`
+- `pub fun SocketIoCore.Emit(var self, socket: I64, event: String, args: List[IoValue]) -> Result[Unit,SocketIoError]`
+- `pub fun SocketIoCore.EmitWithAck(var self, socket: I64, event: String, args: List[IoValue], timeoutMs: I64, nowMs: I64) -> Result[U64,SocketIoError]`
+- `pub fun SocketIoCore.AckBack(var self, socket: I64, ackId: U64, args: List[IoValue]) -> Result[Unit,SocketIoError]`
+- `pub fun SocketIoCore.EmitToRoom(var self, room: String, event: String, args: List[IoValue]) -> Result[Unit,SocketIoError]`
+- `pub fun SocketIoCore.EmitToNamespace(var self, nsp: String, event: String, args: List[IoValue]) -> Result[Unit,SocketIoError]`
+- `pub fun SocketIoCore.Disconnect(var self, socket: I64)`
+- `pub fun SocketIoCore.DisconnectEngine(var self, socket: I64, reason: String)`
+- `pub fun SocketIoCore.TakeEngineCommands(var self) -> List[EngineIoCommand]`
+- `pub fun SocketIoCore.TakeOutputs(var self) -> List[SocketIoOutput]`
+- `pub fun SocketIoCore.SocketCount(self) -> I64`
+- `pub fun SocketIoCore.RoomCount(self) -> I64`
+- `pub fun SocketIoCore.SocketSid(self, socket: I64) -> String`
+- `pub fun SocketIoCore.SocketNamespace(self, socket: I64) -> String`
+- `pub fun SocketIoCore.BadPacketCount(self) -> I64`
+- `pub fun Main() -> I64`
+- `pub fun ParseJson(s: String, maxDepth: I64) -> Result[IoValue,SocketIoError]` — Parses a strict RFC 8259 JSON value into `IoValue` (object key order follows `std.json` Map
+- `pub fun StringifyJson(v: IoValue) -> Result[String,SocketIoError]` — Serializes `IoValue` to compact JSON (no whitespace). Object entries keep list order.
+- `pub fun FormatFloatJson(v: F64) -> Result[String,SocketIoError]` — Formats an `F64` as JSON (15 significant digits, no `F64.ToString`, no `Sqrt`):
+- `pub fun IoValueHasBinary(v: IoValue) -> Bool` — Returns `true` when `v` contains any `IoValue.Binary` value (recursively).
+- `pub fun IoValueDepthWithin(v: IoValue, maxDepth: I64, depth: I64) -> Bool` — Returns `true` when the nesting depth of `v` is within `maxDepth`.
+- `pub struct SioHeader { pub kind: SioPacketKind pub nsp: String pub ackId: Option[U64] pub data: IoValue pub attachmentCount: I64 }`
+- `pub fun ValidateNamespaceName(nsp: String) -> Result[Unit,SocketIoError]`
+- `pub fun ScanSioHeader(text: String, maxAttachments: I64, maxDepth: I64) -> Result[SioHeader,SocketIoError]` — Parses the Socket.IO text packet header + JSON payload without binary placeholder replacement.
+- `pub fun DecodeSioPacket(text: String, attachments: List[List[U8]], maxAttachments: I64, maxDepth: I64) -> Result[SioPacket,SocketIoError]`
+- `pub fun EncodeSioPacket(p: SioPacket) -> Result[AnonPos(String,List[List[U8]]),SocketIoError]` — Encodes a Socket.IO packet into its text form plus ordered binary attachments.
+- `pub struct IoEntry { pub key: String pub val: IoValue }`
+- `pub enum IoValue { Null Bool(Bool) Int(I64) Float(F64) Str(String) Arr(List[IoValue]) Obj(List[IoEntry]) Binary(List[U8]) }`
+- `pub enum SioPacketKind(U8) { Connect Disconnect Event Ack ConnectError BinaryEvent BinaryAck }`
+- `pub struct SioPacket { pub kind: SioPacketKind pub nsp: String pub ackId: Option[U64] pub data: IoValue }`
+- `pub struct SocketIoOptions { pub ackTimeoutMs: I64 pub maxNamespaces: I64 pub maxRoomsPerSocket: I64 pub maxRoomNameLen: I64 pub maxEventNameLen: I64 pub maxArgs: I64 pub maxPacketBytes: I64 pub maxAttachments: I64 pub maxJsonDepth: I64 pub requireAccept: Bool }`
+- `pub fun SocketIoOptions.Default() -> SocketIoOptions`
+- `pub fun SocketIoOptions.Validate(self) -> Result[Unit,SocketIoError]`
+- `pub enum SocketIoErrorKind { InvalidConfig Closed AckTimeout NotConnected BadPacket TooLarge UnknownNamespace BadJson Limit }`
+- `pub struct SocketIoError { pub kind: SocketIoErrorKind pub message: String }`
+- `pub fun SocketIoError.New(kind: SocketIoErrorKind, message: String) -> SocketIoError`
+- `pub fun SocketIoError.ToString(self) -> String`
+- `pub enum SocketIoOutput { SocketConnected(I64, String, String, IoValue) Event(I64, String, String, List[IoValue], Option[U64]) Ack(I64, String, U64, List[IoValue]) AckTimeout(I64, String, U64) Disconnected(I64, String, String) ConnectRejected(I64, String, String) }`
+
