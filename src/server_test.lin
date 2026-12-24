@@ -61,7 +61,7 @@ fun SioClientReadText(t: ^testing.Test, var c: ws.Conn, what: String) -> String 
 				}
 			}
 			.Err(e) => {
-				t.Fail(what + ": ws read failed: " + e)
+				t.Fail(what + ": ws read failed: " + e.ToString())
 				return ""
 			}
 		}
@@ -146,7 +146,7 @@ fun TestSocketIoServerLifecycleAndReentrancy(t: ^testing.Test) {
 	var c1 = match ws.Connect(url) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("client 1 connect failed: " + e)
+			t.Fail("client 1 connect failed: " + e.ToString())
 			srv.Close()
 			return
 		}
@@ -154,7 +154,7 @@ fun TestSocketIoServerLifecycleAndReentrancy(t: ^testing.Test) {
 	var c2 = match ws.Connect(url) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("client 2 connect failed: " + e)
+			t.Fail("client 2 connect failed: " + e.ToString())
 			c1.Shutdown()
 			srv.Close()
 			return

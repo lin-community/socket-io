@@ -357,7 +357,7 @@ fun WsConnectI(t: ^testing.Test, port: I64, query: String) -> ws.Conn {
 			c
 		}
 		.Err(e) => {
-			t.Fail("ws.Connect failed: " + e)
+			t.Fail("ws.Connect failed: " + e.ToString())
 			panic "ws connect failed"
 		}
 	}
@@ -367,7 +367,7 @@ fun WsSendTextI(t: ^testing.Test, var c: ws.Conn, text: String) -> Bool {
 	match c.SendText(text) {
 		.Ok(_) => true
 		.Err(e) => {
-			t.Fail("SendText(" + text + ") failed: " + e)
+			t.Fail("SendText(" + text + ") failed: " + e.ToString())
 			false
 		}
 	}
@@ -377,7 +377,7 @@ fun WsSendBinaryI(t: ^testing.Test, var c: ws.Conn, data: List[U8]) -> Bool {
 	match c.SendBinary(data) {
 		.Ok(_) => true
 		.Err(e) => {
-			t.Fail("SendBinary failed: " + e)
+			t.Fail("SendBinary failed: " + e.ToString())
 			false
 		}
 	}
@@ -403,7 +403,7 @@ fun WsReadTextI(t: ^testing.Test, var c: ws.Conn, what: String) -> String {
 				}
 			}
 			.Err(e) => {
-				t.Fail(what + ": ws read failed: " + e)
+				t.Fail(what + ": ws read failed: " + e.ToString())
 				return ""
 			}
 		}
@@ -435,7 +435,7 @@ fun WsReadBinaryI(t: ^testing.Test, var c: ws.Conn, what: String) -> List[U8] {
 				}
 			}
 			.Err(e) => {
-				t.Fail(what + ": ws read failed: " + e)
+				t.Fail(what + ": ws read failed: " + e.ToString())
 				let empty: List[U8] = []
 				return empty
 			}
@@ -550,7 +550,7 @@ fun IntegrationClientTask(port: I64, cid: I64) -> String {
 	let url = "ws://127.0.0.1:" + port.ToString() + "/socket.io/?EIO=4&transport=websocket"
 	var c = match ws.Connect(url) {
 		.Ok(v) => v
-		.Err(e) => return "client " + cid.ToString() + ": connect " + e
+		.Err(e) => return "client " + cid.ToString() + ": connect " + e.ToString()
 	}
 	c.SetReadTimeoutMs(5000)
 	match c.ReadEvent() {
@@ -566,12 +566,12 @@ fun IntegrationClientTask(port: I64, cid: I64) -> String {
 		}
 		.Err(e) => {
 			c.Shutdown()
-			return "client " + cid.ToString() + ": read open " + e
+			return "client " + cid.ToString() + ": read open " + e.ToString()
 		}
 	}
 	match c.SendText("40") {
 		.Ok(_) => {}
-		.Err(e) => return "client " + cid.ToString() + ": send connect " + e
+		.Err(e) => return "client " + cid.ToString() + ": send connect " + e.ToString()
 	}
 	match c.ReadEvent() {
 		.Ok(.Text(s)) => {
@@ -586,12 +586,12 @@ fun IntegrationClientTask(port: I64, cid: I64) -> String {
 		}
 		.Err(e) => {
 			c.Shutdown()
-			return "client " + cid.ToString() + ": read connect " + e
+			return "client " + cid.ToString() + ": read connect " + e.ToString()
 		}
 	}
 	match c.SendText("421[\"join\",\"room" + cid.ToString() + "\"]") {
 		.Ok(_) => {}
-		.Err(e) => return "client " + cid.ToString() + ": send join " + e
+		.Err(e) => return "client " + cid.ToString() + ": send join " + e.ToString()
 	}
 	let joinReply = "42[\"joined\",\"room" + cid.ToString() + "\"]"
 	match c.ReadEvent() {
@@ -607,7 +607,7 @@ fun IntegrationClientTask(port: I64, cid: I64) -> String {
 		}
 		.Err(e) => {
 			c.Shutdown()
-			return "client " + cid.ToString() + ": read join " + e
+			return "client " + cid.ToString() + ": read join " + e.ToString()
 		}
 	}
 	var i: I64 = 0
@@ -617,7 +617,7 @@ fun IntegrationClientTask(port: I64, cid: I64) -> String {
 		let msg = "42" + (ackId as I64).ToString() + "[\"echo\",\"" + payload + "\"]"
 		match c.SendText(msg) {
 			.Ok(_) => {}
-			.Err(e) => return "client " + cid.ToString() + ": send echo " + e
+			.Err(e) => return "client " + cid.ToString() + ": send echo " + e.ToString()
 		}
 		let expected = "43" + (ackId as I64).ToString() + "[\"" + payload + "\"]"
 		match c.ReadEvent() {
@@ -633,7 +633,7 @@ fun IntegrationClientTask(port: I64, cid: I64) -> String {
 			}
 			.Err(e) => {
 				c.Shutdown()
-				return "client " + cid.ToString() + ": read echo " + e
+				return "client " + cid.ToString() + ": read echo " + e.ToString()
 			}
 		}
 		i += 1
