@@ -344,7 +344,7 @@ pub fun DecodeSioPacket(
 	if h.attachmentCount != attachments.Len() {
 		return .Err(BadPacket("binary attachment count mismatch"))
 	}
-	let used: List[Bool] = []
+	let used = List[Bool].WithCapacity(attachments.Len())
 	var k: I64 = 0
 	for k < attachments.Len() {
 		used.Push(false)
@@ -459,13 +459,7 @@ pub fun EncodeSioPacket(p: SioPacket) -> struct(String, List[List[U8]]) ! Socket
 	}
 	match transformed {
 		.Null => {}
-		_ => {
-			let jsonText = match StringifyJson(transformed) {
-				.Ok(s) => s
-				.Err(e) => return .Err(e)
-			}
-			sb.Append(jsonText)
-		}
+		_ => try WriteJsonValue(sb, transformed, 0)
 	}
 	.Ok(.(sb.Build(), attachments))
 }

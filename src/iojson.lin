@@ -70,37 +70,48 @@ pub fun StringifyJson(v: IoValue) -> String ! SocketIoError {
 	.Ok(sb.Build())
 }
 
+const HEX_LOWER: Slice[U8] = b"0123456789abcdef"
+
 fun WriteJsonString(sb: StringBuilder, s: String) {
 	sb.AppendByte(b'"')
-	let hex = "0123456789abcdef"
 	let n = s.Len()
 	var i: I64 = 0
+	var chunkStart: I64 = 0
 	for i < n {
 		let b = s.ByteAt(i)
-		if b == b'"' {
-			sb.Append(#"\""#)
-		} else if b == b'\\' {
-			sb.Append(#"\\"#)
-		} else if b == 0x08u8 {
-			sb.Append("\\b")
-		} else if b == 0x0Cu8 {
-			sb.Append("\\f")
-		} else if b == b'\n' {
-			sb.Append("\\n")
-		} else if b == b'\r' {
-			sb.Append("\\r")
-		} else if b == b'\t' {
-			sb.Append("\\t")
-		} else if b < 0x20u8 {
-			let hi = ((b as I64) >> 4) & 15
-			let lo = (b as I64) & 15
-			sb.Append("\\u00")
-			sb.AppendByte(hex.ByteAt(hi))
-			sb.AppendByte(hex.ByteAt(lo))
-		} else {
-			sb.AppendByte(b)
+		if b == b'"' || b == b'\\' || b < 0x20u8 {
+			if i > chunkStart {
+				sb.Append(s.Slice(chunkStart, i))
+			}
+			if b == b'"' {
+				sb.Append(#"\""#)
+			} else if b == b'\\' {
+				sb.Append(#"\\"#)
+			} else if b == 0x08u8 {
+				sb.Append("\\b")
+			} else if b == 0x0Cu8 {
+				sb.Append("\\f")
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else {
+				let hi = ((b as I64) >> 4) & 15
+				let lo = (b as I64) & 15
+				sb.Append("\\u00")
+				sb.AppendByte(HEX_LOWER[hi])
+				sb.AppendByte(HEX_LOWER[lo])
+			}
+			i += 1
+			chunkStart = i
+			continue
 		}
 		i += 1
+	}
+	if chunkStart < n {
+		sb.Append(s.Slice(chunkStart, n))
 	}
 	sb.AppendByte(b'"')
 }
