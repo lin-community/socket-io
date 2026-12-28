@@ -54,7 +54,7 @@ struct AckDue {
 }
 
 fun GenerateSioSid() -> String {
-	match rand.RandomBytes(15) {
+	match rand.Bytes(15) {
 		.Ok(raw) => {
 			let encoded = encoding.Base64UrlEncode(raw.AsSlice())
 			if encoded.Len() == 20 {
@@ -70,7 +70,9 @@ fun GenerateSioSid() -> String {
 fun ExtractEventArgs(data: IoValue) -> ?EventArgs {
 	match data {
 		.Arr(items) => {
-			if items.Len() < 1 { return .None }
+			if items.Len() < 1 {
+				return .None
+			}
 			match items[0] {
 				.Str(name) => {
 					let args: List[IoValue] = []
@@ -157,7 +159,9 @@ def SocketIoCore {
 	/// Registers a namespace; registering `"/"` again is a no-op.
 	pub fun RegisterNamespace(var self, nsp: String) -> Unit ! SocketIoError {
 		try ValidateNamespaceName(nsp)
-		if self.namespaces.Has(nsp) { return .Ok(.()) }
+		if self.namespaces.Has(nsp) {
+			return .Ok(.())
+		}
 		if self.namespaces.Len() >= self.opts.maxNamespaces {
 			return .Err(SocketIoError.New(.Limit, "max namespaces exceeded"))
 		}
@@ -194,7 +198,9 @@ def SocketIoCore {
 				for id in ids {
 					match self.sockets.Get(id) {
 						.Some(st) => {
-							if st.nsp == nsp && st.connected && !st.disconnected { return id }
+							if st.nsp == nsp && st.connected && !st.disconnected {
+								return id
+							}
 						}
 						.None => {}
 					}

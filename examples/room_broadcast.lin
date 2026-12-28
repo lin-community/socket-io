@@ -94,10 +94,7 @@ pub fun Main() -> I64 {
 	}
 
 	// EmitToRoom encodes once per namespace and sends to both room members
-	Println("sockets=" + core.SocketCount().ToString() + " rooms=" + core.RoomCount().ToString() + " delivered=" + delivered.ToString())
-	if delivered == 2 {
-		0
-	} else {
-		1
-	}
+	Println("sockets=" + core.SocketCount().ToString() + " rooms=" + core.RoomCount().ToString() +
+		" delivered=" + delivered.ToString())
+	if delivered == 2 { 0 } else { 1 }
 }

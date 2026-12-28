@@ -9,6 +9,7 @@ rev = "798708c161d3c330e9f8f40aa0375f250f43ab17"
 pkg = "lin-community/engine-io"
 version = "0.1.4"
 registry = "https://linlang-dev.github.io/packages"
+deps = ["ws"]
 
 [[package]]
 name = "ws"

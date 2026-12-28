@@ -8,12 +8,16 @@ import std.json
 const IOJSON_MAX_ENCODE_DEPTH: I64 = 256
 
 fun FormatJsonParseError(e: json.JsonError) -> String {
-	let reason = if e.message.Len() > 0 { e.message } else { e.kind.ToString() }
+	let reason = if e.message.Len() > 0 {
+		e.message
+	} else {
+		e.kind.ToString()
+	}
 	let off = if e.offset >= 0 { e.offset } else { 0 }
 	"iojson: " + reason + " at offset " + off.ToString()
 }
 
-fun JsonToIo(v: json.JsonValue) -> IoValue ! SocketIoError {
+fun JsonToIo(v: json.Value) -> IoValue ! SocketIoError {
 	match v {
 		.Null => .Ok(IoValue.Null)
 		.Bool(b) => .Ok(IoValue.Bool(b))
@@ -50,7 +54,7 @@ fun JsonToIo(v: json.JsonValue) -> IoValue ! SocketIoError {
 /// iteration order; duplicate keys, invalid UTF-8, lone surrogates, leading zeros, and depth
 /// greater than `maxDepth` are rejected).
 pub fun ParseJson(s: String, maxDepth: I64) -> IoValue ! SocketIoError {
-	let opts = json.ParseOptions{ allowDuplicateKeys: false; maxDepth: maxDepth }
+	let opts = json.ParseConfig{ allowDuplicateKeys: false; maxDepth: maxDepth }
 	let parsed = match json.ParseWith(s, opts) {
 		.Ok(v) => v
 		.Err(e) => return .Err(SocketIoError.New(.BadJson, FormatJsonParseError(e)))
@@ -74,9 +78,9 @@ fun WriteJsonString(sb: StringBuilder, s: String) {
 	for i < n {
 		let b = s.ByteAt(i)
 		if b == b'"' {
-			sb.Append("\\\"")
+			sb.Append(#"\""#)
 		} else if b == b'\\' {
-			sb.Append("\\\\")
+			sb.Append(#"\\"#)
 		} else if b == 0x08u8 {
 			sb.Append("\\b")
 		} else if b == 0x0Cu8 {
@@ -88,8 +92,8 @@ fun WriteJsonString(sb: StringBuilder, s: String) {
 		} else if b == b'\t' {
 			sb.Append("\\t")
 		} else if b < 0x20u8 {
-			let hi = b as I64 >> 4 & 15
-			let lo = b as I64 & 15
+			let hi = ((b as I64) >> 4) & 15
+			let lo = (b as I64) & 15
 			sb.Append("\\u00")
 			sb.AppendByte(hex.ByteAt(hi))
 			sb.AppendByte(hex.ByteAt(lo))
@@ -159,8 +163,10 @@ pub fun FormatFloatJson(v: F64) -> String ! SocketIoError {
 	if !math.IsFinite(v) {
 		return .Err(SocketIoError.New(.BadJson, "iojson: non-finite float"))
 	}
-	if v == 0.0 { return .Ok("0") }
-	var neg = v < 0.0
+	if v == 0.0 {
+		return .Ok("0")
+	}
+	let neg = v < 0.0
 	let sign = if neg { "-" } else { "" }
 	let a = math.Abs(v)
 	var x = a
@@ -202,7 +208,9 @@ pub fun FormatFloatJson(v: F64) -> String ! SocketIoError {
 			for fracEnd > 0 && fracFull.ByteAt(fracEnd - 1) == b'0' {
 				fracEnd -= 1
 			}
-			if fracEnd == 0 { return .Ok(sign + intPart) }
+			if fracEnd == 0 {
+				return .Ok(sign + intPart)
+			}
 			return .Ok(sign + intPart + "." + fracFull.Slice(0, fracEnd))
 		} else {
 			let sb = StringBuilder.WithCapacity(24)
@@ -254,7 +262,9 @@ pub fun IoValueHasBinary(v: IoValue) -> Bool {
 		.Arr(items) => {
 			var i: I64 = 0
 			for i < items.Len() {
-				if IoValueHasBinary(items[i]) { return true }
+				if IoValueHasBinary(items[i]) {
+					return true
+				}
 				i += 1
 			}
 			false
@@ -262,7 +272,9 @@ pub fun IoValueHasBinary(v: IoValue) -> Bool {
 		.Obj(entries) => {
 			var i: I64 = 0
 			for i < entries.Len() {
-				if IoValueHasBinary(entries[i].val) { return true }
+				if IoValueHasBinary(entries[i].val) {
+					return true
+				}
 				i += 1
 			}
 			false
@@ -273,12 +285,16 @@ pub fun IoValueHasBinary(v: IoValue) -> Bool {
 
 /// Returns `true` when the nesting depth of `v` is within `maxDepth`.
 pub fun IoValueDepthWithin(v: IoValue, maxDepth: I64, depth: I64) -> Bool {
-	if depth > maxDepth { return false }
+	if depth > maxDepth {
+		return false
+	}
 	match v {
 		.Arr(items) => {
 			var i: I64 = 0
 			for i < items.Len() {
-				if !IoValueDepthWithin(items[i], maxDepth, depth + 1) { return false }
+				if !IoValueDepthWithin(items[i], maxDepth, depth + 1) {
+					return false
+				}
 				i += 1
 			}
 			true
@@ -286,7 +302,9 @@ pub fun IoValueDepthWithin(v: IoValue, maxDepth: I64, depth: I64) -> Bool {
 		.Obj(entries) => {
 			var i: I64 = 0
 			for i < entries.Len() {
-				if !IoValueDepthWithin(entries[i].val, maxDepth, depth + 1) { return false }
+				if !IoValueDepthWithin(entries[i].val, maxDepth, depth + 1) {
+					return false
+				}
 				i += 1
 			}
 			true

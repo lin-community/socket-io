@@ -2,7 +2,7 @@
 
 @file:When(BuildTarget.HAS_NET && BuildTarget.HAS_THREADS)
 
-import engine_io { EngineIoCommand; EngineIoEvent; EngineIoOptions; EngineIoServer }
+import engine_io { EngineIoCommand; EngineIoOptions; EngineIoServer }
 import std.os
 import std.time
 
@@ -83,7 +83,14 @@ fun InteropHandleConnected(var core: SocketIoCore, socket: I64, sid: String, nsp
 	}
 }
 
-fun InteropHandleEvent(var core: SocketIoCore, socket: I64, nsp: String, event: String, args: List[IoValue], ackId: ?U64) {
+fun InteropHandleEvent(
+	var core: SocketIoCore,
+	socket: I64,
+	nsp: String,
+	event: String,
+	args: List[IoValue],
+	ackId: ?U64,
+) {
 	if nsp == "/" {
 		if event == "echo" {
 			match ackId {

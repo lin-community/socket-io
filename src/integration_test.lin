@@ -1,6 +1,6 @@
 @file:When(BuildTarget.IS_TEST && BuildTarget.HAS_NET && BuildTarget.HAS_THREADS)
 
-import engine_io { EngineIoCommand; EngineIoEvent; EngineIoOptions; EngineIoServer }
+import engine_io { EngineIoOptions; EngineIoServer }
 import std.net
 import std.strings
 import std.testing
@@ -93,7 +93,9 @@ fun PumpLoop(server: EngineIoServer, var core: SocketIoCore, cmdRx: Receiver[Pum
 				}
 			}
 		}
-		if !running { break }
+		if !running {
+			break
+		}
 		let now = start.Elapsed().AsMillis()
 		match server.Events().RecvTimeoutMs(5) {
 			.Ok(ev) => {
@@ -288,10 +290,14 @@ fun RawHttpI(port: I64, method: String, path: String, body: String) -> struct(I6
 		}
 	}
 	stream.Close()
-	if buf.Len() == 0 { return .(0, "") }
+	if buf.Len() == 0 {
+		return .(0, "")
+	}
 	let raw = String.FromBytes(buf.AsSlice())
 	let sep = raw.IndexOf("\r\n\r\n") ?? -1
-	if sep < 0 { return .(0, raw) }
+	if sep < 0 {
+		return .(0, raw)
+	}
 	let head = raw.Slice(0, sep)
 	let respBody = raw.Slice(sep + 4, raw.Len())
 	let lines = head.Split("\r\n")
@@ -454,13 +460,13 @@ fun TestIntegrationConnectEventAckBinary(t: ^testing.Test) {
 	t.Assert(open.StartsWith("0{"), "engine open packet")
 	_ = WsSendTextI(t, var c, "40")
 	let resp = WsReadTextI(t, var c, "sio connect")
-	t.Assert(resp.StartsWith("40{\"sid\":\""), "sio connect response: " + resp)
+	t.Assert(resp.StartsWith(#"40{"sid":""#), "sio connect response: " + resp)
 	let sid = ExtractSidFromJsonText(t, resp, "sio connect")
 	t.Equal(sid.Len(), 20)
-	_ = WsSendTextI(t, var c, "421[\"echo\",\"hi\"]")
+	_ = WsSendTextI(t, var c, #"421["echo","hi"]"#)
 	let ackResp = WsReadTextI(t, var c, "echo ack")
-	t.Equal(ackResp, "431[\"hi\"]")
-	_ = WsSendTextI(t, var c, "451-[\"bin\",{\"_placeholder\":true,\"num\":0}]")
+	t.Equal(ackResp, #"431["hi"]"#)
+	_ = WsSendTextI(t, var c, #"451-["bin",{"_placeholder":true,"num":0}]"#)
 	let bin: List[U8] = [1, 2, 3]
 	_ = WsSendBinaryI(t, var c, bin)
 	// Server output Event with Binary arg.
@@ -474,7 +480,8 @@ fun TestIntegrationConnectEventAckBinary(t: ^testing.Test) {
 						if event == "bin" && args.Len() == 1 {
 							match args[0] {
 								.Binary(data) => {
-									if data.Len() == 3 && data[0] == 1 as U8 && data[1] == 2 as U8 && data[2] == 3 as U8 {
+									if data.Len() == 3 && data[0] == 1 as U8 &&
+											data[1] == 2 as U8 && data[2] == 3 as U8 {
 										sawBinEvent = true
 									}
 								}
@@ -492,7 +499,7 @@ fun TestIntegrationConnectEventAckBinary(t: ^testing.Test) {
 	}
 	t.Assert(sawBinEvent, "server received binary event")
 	let outText = WsReadTextI(t, var c, "bin out text")
-	t.Equal(outText, "451-[\"out\",{\"_placeholder\":true,\"num\":0}]")
+	t.Equal(outText, #"451-["out",{"_placeholder":true,"num":0}]"#)
 	let outBin = WsReadBinaryI(t, var c, "bin out binary")
 	t.Assert(outBin.Len() == 3 && outBin[0] == 1 as U8 && outBin[1] == 2 as U8 && outBin[2] == 3 as U8, "bin out data")
 	_ = c.Close(1000, "bye")
@@ -514,13 +521,13 @@ fun TestIntegrationPollingTransport(t: ^testing.Test) {
 	t.Equal(p1.1, "ok")
 	let g1 = RawHttpI(h.port, "GET", basePath, "")
 	t.Equal(g1.0, 200)
-	t.Assert(g1.1.StartsWith("40{\"sid\":\""), "polling sio connect: " + g1.1)
-	let p2 = RawHttpI(h.port, "POST", basePath, "421[\"echo\",\"hi\"]")
+	t.Assert(g1.1.StartsWith(#"40{"sid":""#), "polling sio connect: " + g1.1)
+	let p2 = RawHttpI(h.port, "POST", basePath, #"421["echo","hi"]"#)
 	t.Equal(p2.0, 200)
 	t.Equal(p2.1, "ok")
 	let g2 = RawHttpI(h.port, "GET", basePath, "")
 	t.Equal(g2.0, 200)
-	t.Equal(g2.1, "431[\"hi\"]")
+	t.Equal(g2.1, #"431["hi"]"#)
 	StopPump(h)
 }
 
@@ -537,10 +544,10 @@ fun TestIntegrationUpgradeThenEvent(t: ^testing.Test) {
 	_ = WsSendTextI(t, var c, "5")
 	_ = WsSendTextI(t, var c, "40")
 	let resp = WsReadTextI(t, var c, "upgrade sio connect")
-	t.Assert(resp.StartsWith("40{\"sid\":\""), "upgrade sio connect: " + resp)
-	_ = WsSendTextI(t, var c, "421[\"echo\",\"up\"]")
+	t.Assert(resp.StartsWith(#"40{"sid":""#), "upgrade sio connect: " + resp)
+	_ = WsSendTextI(t, var c, #"421["echo","up"]"#)
 	let ackResp = WsReadTextI(t, var c, "upgrade echo ack")
-	t.Equal(ackResp, "431[\"up\"]")
+	t.Equal(ackResp, #"431["up"]"#)
 	_ = c.Close(1000, "bye")
 	c.Shutdown()
 	StopPump(h)
@@ -575,7 +582,7 @@ fun IntegrationClientTask(port: I64, cid: I64) -> String {
 	}
 	match c.ReadEvent() {
 		.Ok(.Text(s)) => {
-			if !s.StartsWith("40{\"sid\":\"") {
+			if !s.StartsWith(#"40{"sid":""#) {
 				c.Shutdown()
 				return "client " + cid.ToString() + ": bad connect resp " + s
 			}
@@ -589,11 +596,11 @@ fun IntegrationClientTask(port: I64, cid: I64) -> String {
 			return "client " + cid.ToString() + ": read connect " + e.ToString()
 		}
 	}
-	match c.SendText("421[\"join\",\"room" + cid.ToString() + "\"]") {
+	match c.SendText(#"421["join","room"# + cid.ToString() + "\"]") {
 		.Ok(_) => {}
 		.Err(e) => return "client " + cid.ToString() + ": send join " + e.ToString()
 	}
-	let joinReply = "42[\"joined\",\"room" + cid.ToString() + "\"]"
+	let joinReply = #"42["joined","room"# + cid.ToString() + "\"]"
 	match c.ReadEvent() {
 		.Ok(.Text(s)) => {
 			if s != joinReply {
@@ -614,7 +621,7 @@ fun IntegrationClientTask(port: I64, cid: I64) -> String {
 	for i < 20 {
 		let ackId = (i + 1) as U64
 		let payload = "c" + cid.ToString() + "-" + i.ToString()
-		let msg = "42" + (ackId as I64).ToString() + "[\"echo\",\"" + payload + "\"]"
+		let msg = "42" + (ackId as I64).ToString() + #"["echo",""# + payload + "\"]"
 		match c.SendText(msg) {
 			.Ok(_) => {}
 			.Err(e) => return "client " + cid.ToString() + ": send echo " + e.ToString()

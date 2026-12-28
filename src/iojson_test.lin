@@ -48,10 +48,14 @@ fun IoJsonEq(a: IoValue, b: IoValue) -> Bool {
 		.Binary(x) => {
 			match b {
 				.Binary(y) => {
-					if x.Len() != y.Len() { return false }
+					if x.Len() != y.Len() {
+						return false
+					}
 					var i: I64 = 0
 					for i < x.Len() {
-						if x[i] != y[i] { return false }
+						if x[i] != y[i] {
+							return false
+						}
 						i += 1
 					}
 					true
@@ -62,10 +66,14 @@ fun IoJsonEq(a: IoValue, b: IoValue) -> Bool {
 		.Arr(xs) => {
 			match b {
 				.Arr(ys) => {
-					if xs.Len() != ys.Len() { return false }
+					if xs.Len() != ys.Len() {
+						return false
+					}
 					var i: I64 = 0
 					for i < xs.Len() {
-						if !IoJsonEq(xs[i], ys[i]) { return false }
+						if !IoJsonEq(xs[i], ys[i]) {
+							return false
+						}
 						i += 1
 					}
 					true
@@ -76,20 +84,26 @@ fun IoJsonEq(a: IoValue, b: IoValue) -> Bool {
 		.Obj(xs) => {
 			match b {
 				.Obj(ys) => {
-					if xs.Len() != ys.Len() { return false }
+					if xs.Len() != ys.Len() {
+						return false
+					}
 					var i: I64 = 0
 					for i < xs.Len() {
 						var found = false
 						var j: I64 = 0
 						for j < ys.Len() {
 							if ys[j].key == xs[i].key {
-								if !IoJsonEq(xs[i].val, ys[j].val) { return false }
+								if !IoJsonEq(xs[i].val, ys[j].val) {
+									return false
+								}
 								found = true
 								break
 							}
 							j += 1
 						}
-						if !found { return false }
+						if !found {
+							return false
+						}
 						i += 1
 					}
 					true
@@ -135,19 +149,22 @@ fun TestJsonParseGolden(t: ^testing.Test) {
 	t.Assert(IoJsonEq(MustParseJson(t, "0", 64), IoValue.Int(0)), "0")
 	t.Assert(IoJsonEq(MustParseJson(t, "-1", 64), IoValue.Int(-1)), "-1")
 	t.Assert(IoJsonEq(MustParseJson(t, "42", 64), IoValue.Int(42)), "42")
-	let sval = MustParseJson(t, "\"a\\\"b\\\\c\\n\\u0000\"", 64)
+	let sval = MustParseJson(t, #""a\"b\\c\n\u0000""#, 64)
 	t.Assert(IoJsonEq(sval, IoValue.Str("a\"b\\c\n\0")), "escaped string")
-	let emoji = MustParseJson(t, "\"\\uD83D\\uDE00\"", 64)
+	let emoji = MustParseJson(t, #""\uD83D\uDE00""#, 64)
 	t.Assert(IoJsonEq(emoji, IoValue.Str("😀")), "surrogate pair emoji")
 	let arr: List[IoValue] = [IoValue.Int(1), IoValue.Int(2), IoValue.Arr([])]
 	t.Assert(IoJsonEq(MustParseJson(t, "[1,2,[]]", 64), IoValue.Arr(arr)), "array")
 	let bItems: List[IoValue] = [IoValue.Bool(true), IoValue.Null]
-	let objEntries: List[IoEntry] = [IoEntry{ key: "a"; val: IoValue.Int(1) }, IoEntry{ key: "b"; val: IoValue.Arr(bItems) }]
-	t.Assert(IoJsonEq(MustParseJson(t, "{\"a\":1,\"b\":[true,null]}", 64), IoValue.Obj(objEntries)), "object")
-	t.Assert(IoJsonEq(MustParseJson(t, "{\"\":0}", 64), Obj1("", IoValue.Int(0))), "empty key")
+	let objEntries: List[IoEntry] = [
+		IoEntry{ key: "a"; val: IoValue.Int(1) },
+		IoEntry{ key: "b"; val: IoValue.Arr(bItems) },
+	]
+	t.Assert(IoJsonEq(MustParseJson(t, #"{"a":1,"b":[true,null]}"#, 64), IoValue.Obj(objEntries)), "object")
+	t.Assert(IoJsonEq(MustParseJson(t, #"{"":0}"#, 64), Obj1("", IoValue.Int(0))), "empty key")
 	t.Assert(IoJsonEq(MustParseJson(t, " 1 ", 64), IoValue.Int(1)), "whitespace")
 	t.Assert(IoJsonEq(MustParseJson(t, "1e3", 64), IoValue.Float(1000.0)), "1e3")
-	t.Assert(IoJsonEq(MustParseJson(t, "-0", 64), IoValue.Int(0)), "-0")
+	t.Assert(IoJsonEq(MustParseJson(t, "-0", 64), IoValue.Float(-0.0)), "-0")
 	t.Assert(IoJsonEq(MustParseJson(t, "9223372036854775807", 64), IoValue.Int(9223372036854775807)), "i64 max")
 	let big = MustParseJson(t, "9223372036854775808", 64)
 	match big {
@@ -159,14 +176,36 @@ fun TestJsonParseGolden(t: ^testing.Test) {
 
 @Test
 fun TestJsonParseRejects(t: ^testing.Test) {
-	let bad: List[String] = ["", " ", "01", "1.", ".5", "+", "1e", "NaN", "Infinity", "[1,]", "{\"a\":1,}", "{\"a\" 1}", "{a:1}", "\"a\tb\"", "\"\\x\"", "\"\\uD800\"", "\"\\uDC00\"", "\"\\uD800\\u0041\"", "1 2", "//c\n1", "[1]x"]
+	let bad: List[String] = [
+		"",
+		" ",
+		"01",
+		"1.",
+		".5",
+		"+",
+		"1e",
+		"NaN",
+		"Infinity",
+		"[1,]",
+		#"{"a":1,}"#,
+		#"{"a" 1}"#,
+		"{a:1}",
+		"\"a\tb\"",
+		#""\x""#,
+		#""\uD800""#,
+		#""\uDC00""#,
+		#""\uD800\u0041""#,
+		"1 2",
+		"//c\n1",
+		"[1]x",
+	]
 	var i: I64 = 0
 	for i < bad.Len() {
 		ExpectParseErr(t, bad[i], 64, "reject " + i.ToString())
 		i += 1
 	}
 	// Duplicate keys are rejected by std.json strict mode.
-	ExpectParseErr(t, "{\"a\":1,\"a\":2}", 64, "duplicate key")
+	ExpectParseErr(t, #"{"a":1,"a":2}"#, 64, "duplicate key")
 	// Numeric overflow becomes a BadJson error with number out of range.
 	match ParseJson("1e999", 64) {
 		.Ok(_) => t.Fail("1e999 must be rejected")
@@ -190,10 +229,10 @@ fun TestJsonStringifyGolden(t: ^testing.Test) {
 			""
 		}
 	}
-	t.Equal(enc, "\"a\\\"b\\\\c\\n\\u0001\"")
+	t.Equal(enc, #""a\"b\\c\n\u0001""#)
 	let items: List[IoValue] = [IoValue.Int(1), IoValue.Bool(true), IoValue.Null]
 	t.Equal(StringifyJson(IoValue.Arr(items)) ?? "", "[1,true,null]")
-	t.Equal(StringifyJson(Obj1("k", IoValue.Str("v"))) ?? "", "{\"k\":\"v\"}")
+	t.Equal(StringifyJson(Obj1("k", IoValue.Str("v"))) ?? "", #"{"k":"v"}"#)
 	match StringifyJson(IoValue.Binary([1, 2, 3])) {
 		.Ok(_) => t.Fail("binary stringify must fail")
 		.Err(e) => t.Assert(e.kind == .BadJson, "binary error kind")
@@ -219,9 +258,15 @@ fun GenRandomIo(var rng: rand.Rng, depth: I64) -> IoValue {
 	let pick = rng.NextU64() % 9u64
 	if depth <= 0 && pick >= 6u64 {
 		let leaf = pick % 6u64
-		if leaf == 0u64 { return IoValue.Null }
-		if leaf == 1u64 { return IoValue.Bool(true) }
-		if leaf == 2u64 { return IoValue.Int((rng.NextU64() % 1000u64) as I64) }
+		if leaf == 0u64 {
+			return IoValue.Null
+		}
+		if leaf == 1u64 {
+			return IoValue.Bool(true)
+		}
+		if leaf == 2u64 {
+			return IoValue.Int((rng.NextU64() % 1000u64) as I64)
+		}
 		if leaf == 3u64 {
 			return IoValue.Float((rng.NextU64() % 2000u64) as F64 / 8.0 - 50.0)
 		}
@@ -230,8 +275,12 @@ fun GenRandomIo(var rng: rand.Rng, depth: I64) -> IoValue {
 		}
 		return IoValue.Null
 	}
-	if pick == 0u64 { return IoValue.Null }
-	if pick == 1u64 { return IoValue.Bool(false) }
+	if pick == 0u64 {
+		return IoValue.Null
+	}
+	if pick == 1u64 {
+		return IoValue.Bool(false)
+	}
 	if pick == 2u64 {
 		return IoValue.Int((rng.NextU64() % 100000u64) as I64 - 50000)
 	}
@@ -262,7 +311,9 @@ fun GenRandomIo(var rng: rand.Rng, depth: I64) -> IoValue {
 		}
 		return IoValue.Obj(entries)
 	}
-	if pick == 7u64 { return IoValue.Arr([]) }
+	if pick == 7u64 {
+		return IoValue.Arr([])
+	}
 	IoValue.Obj([])
 }
 

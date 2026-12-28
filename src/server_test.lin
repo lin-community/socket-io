@@ -83,11 +83,11 @@ fun TestSocketIoServerLifecycleAndReentrancy(t: ^testing.Test) {
 			return
 		}
 	}
-	_ = srv.OnConnect((s, sock, sid, nsp) => {
+	_ = srv.OnConnect { s, sock, sid, nsp =>
 		_ = nsp
 		_ = (*connectedCount).FetchAdd(1)
-		// Re-enter Join + Emit strictly outside internal locks (P8).
 		match s.Join(sock, "lobby") {
+			// Re-enter Join + Emit strictly outside internal locks (P8).
 			.Ok(_) => {}
 			.Err(_) => {}
 		}
@@ -95,36 +95,36 @@ fun TestSocketIoServerLifecycleAndReentrancy(t: ^testing.Test) {
 			.Ok(_) => {}
 			.Err(_) => {}
 		}
-	})
-	_ = srv.On("chat", (s, sock, args) => {
+	}
+	_ = srv.On("chat") { s, sock, args =>
 		_ = sock
 		_ = (*chatCount).FetchAdd(1)
 		match s.ToRoom("lobby", "chat", args) {
 			.Ok(_) => {}
 			.Err(_) => {}
 		}
-	})
-	_ = srv.On("leave", (s, sock, args) => {
+	}
+	_ = srv.On("leave") { s, sock, args =>
 		_ = args
 		s.Leave(sock, "lobby")
 		match s.Emit(sock, "left", []) {
 			.Ok(_) => {}
 			.Err(_) => {}
 		}
-	})
-	_ = srv.On("bcast", (s, sock, args) => {
+	}
+	_ = srv.On("bcast") { s, sock, args =>
 		_ = sock
 		match s.Broadcast("/", "notice", args) {
 			.Ok(_) => {}
 			.Err(_) => {}
 		}
-	})
-	_ = srv.OnDisconnect((s, sock, reason) => {
+	}
+	_ = srv.OnDisconnect { s, sock, reason =>
 		_ = s
 		_ = sock
 		_ = reason
 		_ = (*disconnectedCount).FetchAdd(1)
-	})
+	}
 	match srv.Listen("127.0.0.1", 0) {
 		.Ok(_) => {}
 		.Err(e) => {
@@ -166,25 +166,25 @@ fun TestSocketIoServerLifecycleAndReentrancy(t: ^testing.Test) {
 	t.Assert(SioClientReadText(t, var c2, "c2 open").StartsWith("0{"), "c2 engine open")
 	_ = c1.SendText("40")
 	_ = c2.SendText("40")
-	t.Assert(SioClientReadText(t, var c1, "c1 sio connect").StartsWith("40{\"sid\":\""), "c1 sio connect")
-	t.Assert(SioClientReadText(t, var c1, "c1 welcome").StartsWith("42[\"welcome\",\""), "c1 welcome")
-	t.Assert(SioClientReadText(t, var c2, "c2 sio connect").StartsWith("40{\"sid\":\""), "c2 sio connect")
-	t.Assert(SioClientReadText(t, var c2, "c2 welcome").StartsWith("42[\"welcome\",\""), "c2 welcome")
+	t.Assert(SioClientReadText(t, var c1, "c1 sio connect").StartsWith(#"40{"sid":""#), "c1 sio connect")
+	t.Assert(SioClientReadText(t, var c1, "c1 welcome").StartsWith(#"42["welcome",""#), "c1 welcome")
+	t.Assert(SioClientReadText(t, var c2, "c2 sio connect").StartsWith(#"40{"sid":""#), "c2 sio connect")
+	t.Assert(SioClientReadText(t, var c2, "c2 welcome").StartsWith(#"42["welcome",""#), "c2 welcome")
 
 	// Both clients are in "lobby"; chat triggers re-entrant ToRoom BroadcastText.
-	_ = c1.SendText("42[\"chat\",\"hi-all\"]")
-	t.Equal(SioClientReadText(t, var c1, "c1 chat"), "42[\"chat\",\"hi-all\"]")
-	t.Equal(SioClientReadText(t, var c2, "c2 chat"), "42[\"chat\",\"hi-all\"]")
+	_ = c1.SendText(#"42["chat","hi-all"]"#)
+	t.Equal(SioClientReadText(t, var c1, "c1 chat"), #"42["chat","hi-all"]"#)
+	t.Equal(SioClientReadText(t, var c2, "c2 chat"), #"42["chat","hi-all"]"#)
 
 	// c1 leaves "lobby"; wait for deterministic "left" ack before c2 chats.
-	_ = c1.SendText("42[\"leave\"]")
-	t.Equal(SioClientReadText(t, var c1, "c1 left"), "42[\"left\"]")
-	_ = c2.SendText("42[\"chat\",\"only-2\"]")
-	t.Equal(SioClientReadText(t, var c2, "c2 only-2"), "42[\"chat\",\"only-2\"]")
+	_ = c1.SendText(#"42["leave"]"#)
+	t.Equal(SioClientReadText(t, var c1, "c1 left"), #"42["left"]"#)
+	_ = c2.SendText(#"42["chat","only-2"]"#)
+	t.Equal(SioClientReadText(t, var c2, "c2 only-2"), #"42["chat","only-2"]"#)
 
-	_ = c2.SendText("42[\"bcast\",\"all-hands\"]")
-	t.Equal(SioClientReadText(t, var c1, "c1 notice"), "42[\"notice\",\"all-hands\"]")
-	t.Equal(SioClientReadText(t, var c2, "c2 notice"), "42[\"notice\",\"all-hands\"]")
+	_ = c2.SendText(#"42["bcast","all-hands"]"#)
+	t.Equal(SioClientReadText(t, var c1, "c1 notice"), #"42["notice","all-hands"]"#)
+	t.Equal(SioClientReadText(t, var c2, "c2 notice"), #"42["notice","all-hands"]"#)
 
 	_ = c1.Close(1000, "bye")
 	_ = c2.Close(1000, "bye")

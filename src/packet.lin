@@ -72,7 +72,9 @@ fun IsObjOrNull(v: IoValue) -> Bool {
 fun IsValidEventData(v: IoValue) -> Bool {
 	match v {
 		.Arr(items) => {
-			if items.Len() < 1 { return false }
+			if items.Len() < 1 {
+				return false
+			}
 			match items[0] {
 				.Str(_) => true
 				_ => false
@@ -122,14 +124,18 @@ fun ValidatePacketShape(kind: SioPacketKind, ackId: ?U64, data: IoValue) -> Unit
 			}
 		}
 		.Ack => {
-			if !IsArrValue(data) { return .Err(BadPacket("ack data must be array")) }
+			if !IsArrValue(data) {
+				return .Err(BadPacket("ack data must be array"))
+			}
 			match ackId {
 				.Some(_) => {}
 				.None => return .Err(BadPacket("ack packet requires an ack id"))
 			}
 		}
 		.BinaryAck => {
-			if !IsArrValue(data) { return .Err(BadPacket("binary ack data must be array")) }
+			if !IsArrValue(data) {
+				return .Err(BadPacket("binary ack data must be array"))
+			}
 			match ackId {
 				.Some(_) => {}
 				.None => return .Err(BadPacket("binary ack packet requires an ack id"))
@@ -141,7 +147,9 @@ fun ValidatePacketShape(kind: SioPacketKind, ackId: ?U64, data: IoValue) -> Unit
 
 /// Parses the Socket.IO text packet header + JSON payload without binary placeholder replacement.
 pub fun ScanSioHeader(text: String, maxAttachments: I64, maxDepth: I64) -> SioHeader ! SocketIoError {
-	if text.Len() == 0 { return .Err(BadPacket("empty packet")) }
+	if text.Len() == 0 {
+		return .Err(BadPacket("empty packet"))
+	}
 	let kindOpt = ByteToKind(text.ByteAt(0))
 	let kind = match kindOpt {
 		.Some(k) => k
@@ -157,7 +165,9 @@ pub fun ScanSioHeader(text: String, maxAttachments: I64, maxDepth: I64) -> SioHe
 		var over = false
 		for pos < n {
 			let b = text.ByteAt(pos)
-			if b < b'0' || b > b'9' { break }
+			if b < b'0' || b > b'9' {
+				break
+			}
 			if !over {
 				if count > 100000000 {
 					over = true
@@ -167,7 +177,9 @@ pub fun ScanSioHeader(text: String, maxAttachments: I64, maxDepth: I64) -> SioHe
 			}
 			pos += 1
 		}
-		if pos == cStart { return .Err(BadPacket("missing binary attachment count")) }
+		if pos == cStart {
+			return .Err(BadPacket("missing binary attachment count"))
+		}
 		if pos >= n || text.ByteAt(pos) != b'-' {
 			return .Err(BadPacket("binary packet missing '-' separator"))
 		}
@@ -191,9 +203,13 @@ pub fun ScanSioHeader(text: String, maxAttachments: I64, maxDepth: I64) -> SioHe
 			}
 			pos += 1
 		}
-		if comma < 0 { return .Err(BadPacket("unterminated namespace")) }
+		if comma < 0 {
+			return .Err(BadPacket("unterminated namespace"))
+		}
 		let ns = text.Slice(nsStart, comma)
-		if ns.Len() > 128 { return .Err(BadPacket("namespace too long")) }
+		if ns.Len() > 128 {
+			return .Err(BadPacket("namespace too long"))
+		}
 		nsp = ns
 		pos = comma + 1
 	}
@@ -202,13 +218,17 @@ pub fun ScanSioHeader(text: String, maxAttachments: I64, maxDepth: I64) -> SioHe
 		var acc: U64 = 0u64
 		for pos < n {
 			let b = text.ByteAt(pos)
-			if b < b'0' || b > b'9' { break }
+			if b < b'0' || b > b'9' {
+				break
+			}
 			let d = (b - b'0') as U64
 			if acc > MAX_ACK_ID_U64 / 10u64 {
 				return .Err(BadPacket("ack id exceeds 2^53-1"))
 			}
 			acc = acc * 10u64 + d
-			if acc > MAX_ACK_ID_U64 { return .Err(BadPacket("ack id exceeds 2^53-1")) }
+			if acc > MAX_ACK_ID_U64 {
+				return .Err(BadPacket("ack id exceeds 2^53-1"))
+			}
 			pos += 1
 		}
 		ackId = .Some(acc)
@@ -233,7 +253,9 @@ pub fun ScanSioHeader(text: String, maxAttachments: I64, maxDepth: I64) -> SioHe
 }
 
 fun HasPlaceholderShape(entries: List[IoEntry]) -> ?I64 {
-	if entries.Len() != 2 { return .None }
+	if entries.Len() != 2 {
+		return .None
+	}
 	var hasPh = false
 	var hasNum = false
 	var num: I64 = 0
@@ -242,7 +264,9 @@ fun HasPlaceholderShape(entries: List[IoEntry]) -> ?I64 {
 		if entries[i].key == "_placeholder" {
 			match entries[i].val {
 				.Bool(b) => {
-					if !b { return .None }
+					if !b {
+						return .None
+					}
 					hasPh = true
 				}
 				_ => return .None
@@ -260,11 +284,7 @@ fun HasPlaceholderShape(entries: List[IoEntry]) -> ?I64 {
 		}
 		i += 1
 	}
-	if hasPh && hasNum {
-		.Some(num)
-	} else {
-		.None
-	}
+	if hasPh && hasNum { .Some(num) } else { .None }
 }
 
 fun ReplaceBinaryPlaceholders(v: IoValue, attachments: List[List[U8]], used: List[Bool]) -> IoValue ! SocketIoError {
@@ -302,11 +322,18 @@ fun ReplaceBinaryPlaceholders(v: IoValue, attachments: List[List[U8]], used: Lis
 	}
 }
 
-pub fun DecodeSioPacket(text: String, attachments: List[List[U8]], maxAttachments: I64, maxDepth: I64) -> SioPacket ! SocketIoError {
+pub fun DecodeSioPacket(
+	text: String,
+	attachments: List[List[U8]],
+	maxAttachments: I64,
+	maxDepth: I64,
+) -> SioPacket ! SocketIoError {
 	let h = try ScanSioHeader(text, maxAttachments, maxDepth)
 	let isBinary = h.kind == .BinaryEvent || h.kind == .BinaryAck
 	if !isBinary {
-		if attachments.Len() > 0 { return .Err(BadPacket("unused binary attachment")) }
+		if attachments.Len() > 0 {
+			return .Err(BadPacket("unused binary attachment"))
+		}
 		return .Ok(SioPacket{
 			kind: h.kind
 			nsp: h.nsp
@@ -326,7 +353,9 @@ pub fun DecodeSioPacket(text: String, attachments: List[List[U8]], maxAttachment
 	let data = try ReplaceBinaryPlaceholders(h.data, attachments, used)
 	var u: I64 = 0
 	for u < used.Len() {
-		if !used[u] { return .Err(BadPacket("unused binary attachment")) }
+		if !used[u] {
+			return .Err(BadPacket("unused binary attachment"))
+		}
 		u += 1
 	}
 	.Ok(SioPacket{
@@ -337,7 +366,12 @@ pub fun DecodeSioPacket(text: String, attachments: List[List[U8]], maxAttachment
 	})
 }
 
-fun ExtractBinaryValue(v: IoValue, attachments: List[List[U8]], allowBinary: Bool, depth: I64) -> IoValue ! SocketIoError {
+fun ExtractBinaryValue(
+	v: IoValue,
+	attachments: List[List[U8]],
+	allowBinary: Bool,
+	depth: I64,
+) -> IoValue ! SocketIoError {
 	if depth > PACKET_ENCODE_MAX_DEPTH {
 		return .Err(BadPacket("max encode depth exceeded"))
 	}
@@ -416,7 +450,9 @@ pub fun EncodeSioPacket(p: SioPacket) -> struct(String, List[List[U8]]) ! Socket
 	}
 	match p.ackId {
 		.Some(id) => {
-			if id > MAX_ACK_ID_U64 { return .Err(BadPacket("ack id exceeds 2^53-1")) }
+			if id > MAX_ACK_ID_U64 {
+				return .Err(BadPacket("ack id exceeds 2^53-1"))
+			}
 			sb.AppendI64(id as I64)
 		}
 		.None => {}

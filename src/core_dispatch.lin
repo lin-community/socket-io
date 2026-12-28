@@ -6,7 +6,9 @@ def SocketIoCore {
 	fun HandleConnect(var self, session: I64, p: SioPacket, out: List[SocketIoOutput]) {
 		let nsp = p.nsp
 		if !self.namespaces.Has(nsp) {
-			let entries: List[IoEntry] = [IoEntry{ key: "message"; val: IoValue.Str("Invalid namespace") }]
+			let entries: List[IoEntry] = [
+				IoEntry{ key: "message"; val: IoValue.Str("Invalid namespace") },
+			]
 			let errPkt = SioPacket{
 				kind: .ConnectError
 				nsp: nsp
@@ -27,7 +29,9 @@ def SocketIoCore {
 				for id in ids {
 					match self.sockets.Get(id) {
 						.Some(st) => {
-							if st.nsp == nsp { return }
+							if st.nsp == nsp {
+								return
+							}
 						}
 						.None => {}
 					}
@@ -175,7 +179,8 @@ def SocketIoCore {
 						return
 					}
 				}
-				if ev.name.Len() == 0 || ev.name.Len() > self.opts.maxEventNameLen || ev.args.Len() > self.opts.maxArgs {
+				if ev.name.Len() == 0 || ev.name.Len() > self.opts.maxEventNameLen ||
+						ev.args.Len() > self.opts.maxArgs {
 					self.badPackets += 1
 					return
 				}
@@ -320,7 +325,9 @@ def SocketIoCore {
 
 	/// Accepts a pending connection when `requireAccept` is enabled and sends the CONNECT response.
 	pub fun Accept(var self, socket: I64) -> Unit ! SocketIoError {
-		if !self.opts.requireAccept { return .Ok(.()) }
+		if !self.opts.requireAccept {
+			return .Ok(.())
+		}
 		match self.pendingAccept.Get(socket) {
 			.Some(pa) => {
 				_ = self.pendingAccept.Delete(socket)
@@ -376,7 +383,11 @@ def SocketIoCore {
 			.Some(v) => v
 			.None => return
 		}
-		let text = if st.nsp == "/" { "1" } else { "1" + st.nsp + "," }
+		let text = if st.nsp == "/" {
+			"1"
+		} else {
+			"1" + st.nsp + ","
+		}
 		self.SendText(st.engineSession, text)
 		self.RemoveSocket(socket)
 		self.PushOut(SocketIoOutput.Disconnected{ socket: socket; nsp: st.nsp; reason: "server disconnect" })

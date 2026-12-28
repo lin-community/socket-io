@@ -16,10 +16,14 @@ fun RepeatStrCore(s: String, n: I64) -> String {
 }
 
 fun BytesEqCore(a: List[U8], b: List[U8]) -> Bool {
-	if a.Len() != b.Len() { return false }
+	if a.Len() != b.Len() {
+		return false
+	}
 	var i: I64 = 0
 	for i < a.Len() {
-		if a[i] != b[i] { return false }
+		if a[i] != b[i] {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -66,10 +70,14 @@ fun CoreIoEq(a: IoValue, b: IoValue) -> Bool {
 		.Arr(xs) => {
 			match b {
 				.Arr(ys) => {
-					if xs.Len() != ys.Len() { return false }
+					if xs.Len() != ys.Len() {
+						return false
+					}
 					var i: I64 = 0
 					for i < xs.Len() {
-						if !CoreIoEq(xs[i], ys[i]) { return false }
+						if !CoreIoEq(xs[i], ys[i]) {
+							return false
+						}
 						i += 1
 					}
 					true
@@ -80,20 +88,26 @@ fun CoreIoEq(a: IoValue, b: IoValue) -> Bool {
 		.Obj(xs) => {
 			match b {
 				.Obj(ys) => {
-					if xs.Len() != ys.Len() { return false }
+					if xs.Len() != ys.Len() {
+						return false
+					}
 					var i: I64 = 0
 					for i < xs.Len() {
 						var found = false
 						var j: I64 = 0
 						for j < ys.Len() {
 							if ys[j].key == xs[i].key {
-								if !CoreIoEq(xs[i].val, ys[j].val) { return false }
+								if !CoreIoEq(xs[i].val, ys[j].val) {
+									return false
+								}
 								found = true
 								break
 							}
 							j += 1
 						}
-						if !found { return false }
+						if !found {
+							return false
+						}
 						i += 1
 					}
 					true
@@ -237,7 +251,7 @@ fun TestConnectDefaultNamespace(t: ^testing.Test) {
 		match cmds[0] {
 			.SendText{ session: s; text: txt } => {
 				t.Equal(s, 1)
-				t.Assert(txt.StartsWith("0{\"sid\":\""), "response starts with 0{sid")
+				t.Assert(txt.StartsWith(#"0{"sid":""#), "response starts with 0{sid")
 				t.Assert(txt.EndsWith("\"}"), "response ends with }")
 				let sid = SidFromText(t, txt)
 				t.Equal(sid.Len(), 20)
@@ -268,7 +282,7 @@ fun TestConnectWithAuthAndCustomNamespace(t: ^testing.Test) {
 		.Err(e) => t.Fail("register failed: " + e.ToString())
 	}
 	_ = core.HandleEngineEvent(EvConnected(1), 0)
-	let outs = core.HandleEngineEvent(EvText(1, "0/admin,{\"token\":\"123\"}"), 0)
+	let outs = core.HandleEngineEvent(EvText(1, #"0/admin,{"token":"123"}"#), 0)
 	let cmds = core.TakeEngineCommands()
 	if cmds.Len() != 1 {
 		t.Fail("expected 1 command")
@@ -276,7 +290,7 @@ fun TestConnectWithAuthAndCustomNamespace(t: ^testing.Test) {
 		match cmds[0] {
 			.SendText{ session: s; text: txt } => {
 				t.Equal(s, 1)
-				t.Assert(txt.StartsWith("0/admin,{\"sid\":\""), "custom nsp response prefix")
+				t.Assert(txt.StartsWith(#"0/admin,{"sid":""#), "custom nsp response prefix")
 				let sid = SidFromText(t, txt)
 				t.Equal(sid.Len(), 20)
 				t.Equal(outs.Len(), 1)
@@ -302,7 +316,7 @@ fun TestUnknownNamespace(t: ^testing.Test) {
 	_ = core.HandleEngineEvent(EvConnected(1), 0)
 	let outs = core.HandleEngineEvent(EvText(1, "0/nope,"), 0)
 	let cmds = core.TakeEngineCommands()
-	ExpectSendTextCmd(t, cmds, 1, "4/nope,{\"message\":\"Invalid namespace\"}", "unknown nsp")
+	ExpectSendTextCmd(t, cmds, 1, #"4/nope,{"message":"Invalid namespace"}"#, "unknown nsp")
 	t.Equal(outs.Len(), 1)
 	match outs[0] {
 		.ConnectRejected{ socket: sock; nsp; message } => {
@@ -343,7 +357,7 @@ fun TestRequireAcceptFlow(t: ^testing.Test) {
 		t.Fail("expected Accept connect response command")
 	} else {
 		t.Equal(cmds[0].0, 1)
-		t.Assert(cmds[0].1.StartsWith("0{\"sid\":\""), "accept response")
+		t.Assert(cmds[0].1.StartsWith(#"0{"sid":""#), "accept response")
 	}
 	t.Equal(core.TakeOutputs().Len(), 0)
 	let outs2 = core.HandleEngineEvent(EvText(2, "0"), 0)
@@ -357,7 +371,7 @@ fun TestRequireAcceptFlow(t: ^testing.Test) {
 		t.Fail("expected ConnectError command after reject")
 	} else {
 		t.Equal(cmds2[0].0, 2)
-		t.Equal(cmds2[0].1, "4{\"message\":\"Not authorized\"}")
+		t.Equal(cmds2[0].1, #"4{"message":"Not authorized"}"#)
 	}
 	let rejects = core.TakeOutputs()
 	if rejects.Len() != 1 {
@@ -374,7 +388,7 @@ fun TestRequireAcceptFlow(t: ^testing.Test) {
 	}
 	t.Equal(core.SocketCount(), 1)
 	// Next non-CONNECT from rejected session triggers protocol error close.
-	let outs3 = core.HandleEngineEvent(EvText(2, "2[\"x\"]"), 0)
+	let outs3 = core.HandleEngineEvent(EvText(2, #"2["x"]"#), 0)
 	let cmds3 = core.TakeEngineCommands()
 	if cmds3.Len() != 1 {
 		t.Fail("expected protocol error CloseSession after reject")
@@ -394,7 +408,7 @@ fun TestRequireAcceptFlow(t: ^testing.Test) {
 fun TestFirstPacketNotConnect(t: ^testing.Test) {
 	var core = NewCore(t, SocketIoOptions.Default())
 	_ = core.HandleEngineEvent(EvConnected(1), 0)
-	let outs = core.HandleEngineEvent(EvText(1, "2[\"x\"]"), 0)
+	let outs = core.HandleEngineEvent(EvText(1, #"2["x"]"#), 0)
 	let cmds = core.TakeEngineCommands()
 	if cmds.Len() != 1 {
 		t.Fail("expected CloseSession command")
@@ -426,7 +440,7 @@ fun TestEventAndAckRoundTrip(t: ^testing.Test) {
 	var core = NewCore(t, SocketIoOptions.Default())
 	let conn = FeedConnect(t, var core, 1, "0")
 	let socket = conn.0
-	let outs = core.HandleEngineEvent(EvText(1, "21[\"ev\",1]"), 0)
+	let outs = core.HandleEngineEvent(EvText(1, #"21["ev",1]"#), 0)
 	if outs.Len() != 1 {
 		t.Fail("expected Event output")
 	} else {
@@ -448,7 +462,7 @@ fun TestEventAndAckRoundTrip(t: ^testing.Test) {
 		.Ok(_) => {}
 		.Err(e) => t.Fail("AckBack failed: " + e.ToString())
 	}
-	ExpectSendTextCmd(t, core.TakeEngineCommands(), 1, "31[\"ok\"]", "ack back")
+	ExpectSendTextCmd(t, core.TakeEngineCommands(), 1, #"31["ok"]"#, "ack back")
 }
 
 @Test
@@ -464,8 +478,8 @@ fun TestServerEmitWithAckAndTimeout(t: ^testing.Test) {
 		}
 	}
 	t.Equal(ackId, 1u64)
-	ExpectSendTextCmd(t, core.TakeEngineCommands(), 1, "21[\"q\"]", "emit with ack")
-	let outs = core.HandleEngineEvent(EvText(1, "31[\"ans\"]"), 0)
+	ExpectSendTextCmd(t, core.TakeEngineCommands(), 1, #"21["q"]"#, "emit with ack")
+	let outs = core.HandleEngineEvent(EvText(1, #"31["ans"]"#), 0)
 	if outs.Len() != 1 {
 		t.Fail("expected Ack output")
 	} else {
@@ -511,7 +525,7 @@ fun TestBinaryEventRoundTrip(t: ^testing.Test) {
 	var core = NewCore(t, SocketIoOptions.Default())
 	let conn = FeedConnect(t, var core, 1, "0")
 	let socket = conn.0
-	let outs0 = core.HandleEngineEvent(EvText(1, "51-[\"bin\",{\"_placeholder\":true,\"num\":0}]"), 0)
+	let outs0 = core.HandleEngineEvent(EvText(1, #"51-["bin",{"_placeholder":true,"num":0}]"#), 0)
 	t.Equal(outs0.Len(), 0)
 	t.Equal(core.TakeEngineCommands().Len(), 0)
 	let data: List[U8] = [1, 2, 3]
@@ -540,7 +554,7 @@ fun TestBinaryEventRoundTrip(t: ^testing.Test) {
 		t.Fail("expected SendText")
 	} else {
 		t.Equal(texts[0].0, 1)
-		t.Equal(texts[0].1, "51-[\"out\",\"x\",{\"_placeholder\":true,\"num\":0}]")
+		t.Equal(texts[0].1, #"51-["out","x",{"_placeholder":true,"num":0}]"#)
 	}
 	let bins = TakeBinaryCommands(var core)
 	// TakeCommandTexts drained all commands including binary; redo: Emit again and check both in single drain
@@ -557,7 +571,7 @@ fun TestBinaryEventRoundTrip(t: ^testing.Test) {
 		match c {
 			.SendText{ session: s; text: txt } => {
 				t.Equal(s, 1)
-				t.Equal(txt, "51-[\"out\",\"x\",{\"_placeholder\":true,\"num\":0}]")
+				t.Equal(txt, #"51-["out","x",{"_placeholder":true,"num":0}]"#)
 				sendTextOk = true
 			}
 			.SendBinary{ session: s; data: d } => {
@@ -575,9 +589,9 @@ fun TestBinaryEventRoundTrip(t: ^testing.Test) {
 fun TestBinaryAttachmentOutOfOrderArrival(t: ^testing.Test) {
 	var core = NewCore(t, SocketIoOptions.Default())
 	_ = FeedConnect(t, var core, 1, "0")
-	let out0 = core.HandleEngineEvent(EvText(1, "51-[\"bin\",{\"_placeholder\":true,\"num\":0}]"), 0)
+	let out0 = core.HandleEngineEvent(EvText(1, #"51-["bin",{"_placeholder":true,"num":0}]"#), 0)
 	t.Equal(out0.Len(), 0)
-	let out1 = core.HandleEngineEvent(EvText(1, "2[\"other\"]"), 0)
+	let out1 = core.HandleEngineEvent(EvText(1, #"2["other"]"#), 0)
 	t.Assert(out1.Len() == 1, "normal text still processed")
 	t.Equal(core.BadPacketCount(), 1)
 	let data: List[U8] = [5]
@@ -612,7 +626,7 @@ fun TestRoomsJoinLeaveBroadcast(t: ^testing.Test) {
 	t.Equal(rawCmds.Len(), 1)
 	match rawCmds[0] {
 		.BroadcastText{ sessions; text } => {
-			t.Equal(text, "2[\"hi\"]")
+			t.Equal(text, #"2["hi"]"#)
 			t.Equal(sessions.Len(), 2)
 			var saw1 = false
 			var saw2 = false
@@ -635,7 +649,7 @@ fun TestRoomsJoinLeaveBroadcast(t: ^testing.Test) {
 	} else {
 		match rawCmds2[0] {
 			.BroadcastText{ sessions; text } => {
-				t.Equal(text, "2[\"hi2\"]")
+				t.Equal(text, #"2["hi2"]"#)
 				t.Equal(sessions.Len(), 1)
 				if sessions.Len() == 1 {
 					t.Equal(sessions[0], 2)
@@ -825,7 +839,7 @@ fun TestLimits(t: ^testing.Test) {
 	t.Equal(out1.Len(), 0)
 	t.Equal(core.BadPacketCount(), 1)
 	let sb = StringBuilder.WithCapacity(256)
-	sb.Append("2[\"ev\"")
+	sb.Append(#"2["ev""#)
 	var i: I64 = 0
 	for i < 17 {
 		sb.Append(",1")
@@ -958,7 +972,7 @@ fun TestStressOversizedAndBackpressureProtection(t: ^testing.Test) {
 	let conn = FeedConnect(t, var core, 1, "0")
 	let socket = conn.0
 	let big = RepeatStrCore("x", 2000)
-	let oversizedText = "2[\"x\",\"" + big + "\"]"
+	let oversizedText = #"2["x",""# + big + "\"]"
 	var i: I64 = 0
 	for i < 100 {
 		let out = core.HandleEngineEvent(EvText(1, oversizedText), i)
@@ -974,7 +988,7 @@ fun TestStressOversizedAndBackpressureProtection(t: ^testing.Test) {
 	}
 	t.Equal(core.BadPacketCount(), 200)
 	// Healthy session remains usable after malicious flood.
-	let okOut = core.HandleEngineEvent(EvText(1, "2[\"ok\",1]"), 0)
+	let okOut = core.HandleEngineEvent(EvText(1, #"2["ok",1]"#), 0)
 	t.Assert(okOut.Len() == 1, "healthy event after flood")
 	match core.Emit(socket, "service", [IoValue.Str(big)]) {
 		.Ok(_) => t.Fail("oversized server emit must be rejected")
@@ -997,7 +1011,7 @@ fun TestStressOversizedAndBackpressureProtection(t: ^testing.Test) {
 	t.Equal(ackId, 1u64)
 	_ = core.TakeEngineCommands()
 	// Attachment flood cap: binary packet with 32 attachments > maxAttachments=1 is rejected.
-	let binText = "52-[\"b\",{\"_placeholder\":true,\"num\":0},{\"_placeholder\":true,\"num\":1}]"
+	let binText = #"52-["b",{"_placeholder":true,"num":0},{"_placeholder":true,"num":1}]"#
 	let hateOut = core.HandleEngineEvent(EvText(1, binText), 0)
 	t.Equal(hateOut.Len(), 0)
 	match core.Emit(socket, "bin", [IoValue.Binary([1]), IoValue.Binary([2])]) {
@@ -1030,7 +1044,7 @@ fun TestStressSocketIoRoomBroadcastAndAck(t: ^testing.Test) {
 	let big = RepeatStrCore("z", 2000)
 	var validTextCmds: I64 = 0
 	var ackOutputs: I64 = 0
-	var badPacketsBefore = core.BadPacketCount()
+	let badPacketsBefore = core.BadPacketCount()
 	var iter: I64 = 0
 	for iter < 1000 {
 		let room = if iter % 2 == 0 { "r0" } else { "r1" }
@@ -1047,7 +1061,7 @@ fun TestStressSocketIoRoomBroadcastAndAck(t: ^testing.Test) {
 					0u64
 				}
 			}
-			let ackText = "3" + (ackId as I64).ToString() + "[\"ans\"]"
+			let ackText = "3" + (ackId as I64).ToString() + #"["ans"]"#
 			let outs = core.HandleEngineEvent(EvText(sessions[sockIdx], ackText), iter)
 			for o in outs {
 				match o {
@@ -1060,13 +1074,16 @@ fun TestStressSocketIoRoomBroadcastAndAck(t: ^testing.Test) {
 		}
 		if iter % 7 == 0 {
 			let sess = sessions[iter % 6]
-			let oversizedText = "2[\"x\",\"" + big + "\"]"
+			let oversizedText = #"2["x",""# + big + "\"]"
 			let outA = core.HandleEngineEvent(EvText(sess, oversizedText), iter)
-			let outB = core.HandleEngineEvent(EvText(sess, "2[\"bad\""), iter)
+			let outB = core.HandleEngineEvent(EvText(sess, #"2["bad""#), iter)
 			let outC = core.HandleEngineEvent(EvText(sess, "not-json"), iter)
 			let data: List[U8] = [9, 9]
 			let outD = core.HandleEngineEvent(EvBinary(sess, data), iter)
-			t.Assert(outA.Len() + outB.Len() + outC.Len() + outD.Len() == 0, "malicious packets produce no valid output")
+			t.Assert(
+				outA.Len() + outB.Len() + outC.Len() + outD.Len() == 0,
+				"malicious packets produce no valid output",
+			)
 		}
 		let cmds = core.TakeEngineCommands()
 		var textDeliveries: I64 = 0
@@ -1088,7 +1105,9 @@ fun TestStressSocketIoRoomBroadcastAndAck(t: ^testing.Test) {
 		// 1 BroadcastText command delivering to 6 room members (+1 SendText for EmitWithAck on every 10th iteration).
 		let expected: I64 = if iter % 10 == 0 { 7 } else { 6 }
 		if bcastCmds != 1 || textDeliveries != expected {
-			t.Fail("iteration " + iter.ToString() + ": expected bcast=1 deliveries=" + expected.ToString() + ", got bcast=" + bcastCmds.ToString() + " deliveries=" + textDeliveries.ToString())
+			t.Fail("iteration " + iter.ToString() + ": expected bcast=1 deliveries=" +
+				expected.ToString() + ", got bcast=" + bcastCmds.ToString() + " deliveries=" +
+				textDeliveries.ToString())
 			return
 		}
 		validTextCmds += textDeliveries

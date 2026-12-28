@@ -2,7 +2,9 @@
 
 def SocketIoCore {
 	pub fun Join(var self, socket: I64, room: String) -> Unit ! SocketIoError {
-		if !self.sockets.Has(socket) { return .Ok(.()) }
+		if !self.sockets.Has(socket) {
+			return .Ok(.())
+		}
 		if room.Len() > self.opts.maxRoomNameLen {
 			return .Err(SocketIoError.New(.Limit, "room name exceeds maxRoomNameLen"))
 		}
@@ -13,7 +15,9 @@ def SocketIoCore {
 				m
 			}
 		}
-		if rset.Has(room) { return .Ok(.()) }
+		if rset.Has(room) {
+			return .Ok(.())
+		}
 		if rset.Len() >= self.opts.maxRoomsPerSocket {
 			return .Err(SocketIoError.New(.Limit, "max rooms per socket exceeded"))
 		}
@@ -98,7 +102,9 @@ def SocketIoCore {
 	fun ConnectedState(self, socket: I64) -> ?SocketState {
 		match self.sockets.Get(socket) {
 			.Some(st) => {
-				if st.connected && !st.disconnected { return .Some(st) }
+				if st.connected && !st.disconnected {
+					return .Some(st)
+				}
 				.None
 			}
 			.None => .None
@@ -112,7 +118,11 @@ def SocketIoCore {
 		}
 		try self.ValidateEmitArgs(event, args)
 		let data = BuildEventData(event, args)
-		let kind: SioPacketKind = if IoValueHasBinary(data) { .BinaryEvent } else { .Event }
+		let kind: SioPacketKind = if IoValueHasBinary(data) {
+			.BinaryEvent
+		} else {
+			.Event
+		}
 		let pkt = SioPacket{
 			kind: kind
 			nsp: st.nsp
@@ -124,7 +134,14 @@ def SocketIoCore {
 		.Ok(.())
 	}
 
-	pub fun EmitWithAck(var self, socket: I64, event: String, args: List[IoValue], timeoutMs: I64, nowMs: I64) -> U64 ! SocketIoError {
+	pub fun EmitWithAck(
+		var self,
+		socket: I64,
+		event: String,
+		args: List[IoValue],
+		timeoutMs: I64,
+		nowMs: I64,
+	) -> U64 ! SocketIoError {
 		let st = match self.ConnectedState(socket) {
 			.Some(v) => v
 			.None => return .Err(SocketIoError.New(.NotConnected, "socket is not connected"))
@@ -135,7 +152,11 @@ def SocketIoCore {
 			return .Err(SocketIoError.New(.Limit, "ack id space exhausted"))
 		}
 		let data = BuildEventData(event, args)
-		let kind: SioPacketKind = if IoValueHasBinary(data) { .BinaryEvent } else { .Event }
+		let kind: SioPacketKind = if IoValueHasBinary(data) {
+			.BinaryEvent
+		} else {
+			.Event
+		}
 		let pkt = SioPacket{
 			kind: kind
 			nsp: st.nsp
@@ -175,7 +196,11 @@ def SocketIoCore {
 			i += 1
 		}
 		let data = IoValue.Arr(argsCopy)
-		let kind: SioPacketKind = if IoValueHasBinary(data) { .BinaryAck } else { .Ack }
+		let kind: SioPacketKind = if IoValueHasBinary(data) {
+			.BinaryAck
+		} else {
+			.Ack
+		}
 		let pkt = SioPacket{
 			kind: kind
 			nsp: st.nsp
