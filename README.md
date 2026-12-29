@@ -1,21 +1,25 @@
 # socket-io
 
+English | [简体中文](README.zh-CN.md)
+
 Pure-Lin Socket.IO protocol **v5** server event layer for Lin: namespaces, rooms, events, acknowledgement callbacks, and binary events. The protocol core (`SocketIoCore`) is a deterministic Sans-IO state machine — it takes `engine_io.EngineIoEvent` values plus a caller-supplied `nowMs`, and produces `engine_io.EngineIoCommand` values plus `SocketIoOutput` events. No IO, no clock, no globals in the core.
 
-- Package: `lin-community/socket-io` `0.1.3`
-- Dependency: `lin-community/engine-io >=0.1.3`, standard library (`std.json` strict parser, `std.rand`, `std.encoding`, `std.time`, `std.tls`)
+- Package: `lin-community/socket-io` `0.1.6`
+- Lin: `>=0.22.0`
+- Dependency: `lin-community/engine-io >=0.1.4`, standard library (`std.json` strict parser, `std.rand`, `std.encoding`, `std.time`, `std.tls`)
 - Pure Lin: no FFI, no `unsafe`, no third-party native libraries
 - Protocol: Socket.IO protocol **v5** (`socket.io-client@4.x`, verified against `socket.io-client@4.8.1`) on Engine.IO protocol v4 (`engine.io-client@6.x`)
+- Recent updates (`0.1.5`–`0.1.6`): bounded backoff polling in the server backpressure loop, chunked `WriteJsonString` writing packet JSON directly into builders, and alignment with Lin `>=0.22.0`.
 
 ## Install
 
 ```toml
 [dependencies]
-"lin-community/socket-io" = ">=0.1.3"
+"lin-community/socket-io" = ">=0.1.6"
 ```
 
 ```bash
-lin add lin-community/socket-io --version ">=0.1.3"
+lin add lin-community/socket-io --version ">=0.1.6"
 ```
 
 ## Quick Start (High-Level `SocketIoServer`)
@@ -153,7 +157,7 @@ pub fun Main() -> I64 {
 
 | Function | Purpose |
 | :--- | :--- |
-| `ParseJson(s, maxDepth) -> IoValue ! SocketIoError` | Strict RFC 8259 parse via Lin 0.20.2 `std.json.ParseWith` (`allowDuplicateKeys: false`); errors are `BadJson` with message `"iojson: <reason> at offset <n>"` |
+| `ParseJson(s, maxDepth) -> IoValue ! SocketIoError` | Strict RFC 8259 parse via `std.json.ParseWith` (`allowDuplicateKeys: false`); errors are `BadJson` with message `"iojson: <reason> at offset <n>"` |
 | `StringifyJson(v) -> String ! SocketIoError` | Compact ordered `IoValue` writer; rejects `Binary` and non-finite floats |
 | `FormatFloatJson(v) -> String ! SocketIoError` | Deterministic float formatting (15 significant digits, fixed for `[1e-6, 1e21)`, scientific otherwise; no `F64.ToString`, no `Sqrt`) |
 | `EncodeSioPacket(p) -> struct(String, List[List[U8]]) ! SocketIoError` | Encode text packet + ordered binary attachments (recursive placeholder extraction) |
@@ -242,7 +246,7 @@ Notes:
 
 ## IoValue / JSON Limits
 
-The JSON layer follows the Lin 0.20.2 upgrade contract: parsing is built on `std.json.ParseWith` (strict RFC 8259) with recursive `IoValue` conversion, while serialization is an ordered `IoValue` writer with deterministic float formatting.
+The JSON layer builds on `std.json.ParseWith` (strict RFC 8259) with recursive `IoValue` conversion, while serialization is an ordered `IoValue` writer with deterministic float formatting (chunked `WriteJsonString` directly into the builder in `0.1.6`).
 
 - **Strict parsing**: rejects duplicate keys, trailing characters, comments, single quotes, `NaN`/`Infinity`, leading zeros, `"1."`, `".5"`, unescaped control characters, invalid escapes, lone UTF-16 surrogates, invalid UTF-8 inside strings, and nesting deeper than `maxDepth`. `1e999` reports `"iojson: number out of range at offset 0"`.
 - **Depth**: `std.json` counts containers; `maxJsonDepth = 64` accepts 64 nested containers and rejects the 65th (default test), `maxDepth = 1` accepts one container level.
@@ -253,7 +257,7 @@ The JSON layer follows the Lin 0.20.2 upgrade contract: parsing is built on `std
 
 ## Performance Baselines
 
-Measured locally with the isolated official **Lin 0.21.0** toolchain on `aarch64-macos` (errors/validation/limits always active; results accumulated into a kept sink; no `unsafe`):
+Measured historically on `aarch64-macos` (errors/validation/limits always active; results accumulated into a kept sink; no `unsafe`; package now requires Lin `>=0.22.0`):
 
 ```bash
 lin bench . --samples 5 --time 200ms
@@ -268,7 +272,7 @@ lin bench . --samples 5 --time 200ms
 | `BenchJsonParseStringifyRoundTrip` | `16.0 us` | 2.7 KB | 25 | 4 rotating nested JSON documents parse + stringify |
 
 Honest bottlenecks versus the soft reference targets (`~5 us` / `~25 us` / `~100 us`):
-- `BenchEncodeDecodeEventPacket` (`11.8 us` vs `~5 us`) is dominated by `std.json.ParseWith` + `JsonValue` → `IoValue` conversion as required by the Lin 0.20.2 top-level contract (a hand-written lexer is intentionally not duplicated).
+- `BenchEncodeDecodeEventPacket` (`11.8 us` vs `~5 us`) is dominated by `std.json.ParseWith` + `JsonValue` → `IoValue` conversion (a hand-written lexer is intentionally not duplicated).
 - `BenchBinaryPlaceholderExtract16` (`361.3 us` vs `~25 us`) is similarly dominated by `std.json.ParseWith` parsing 16 nested JSON objects into `Map`-backed `JsonValue` nodes plus conversion back to ordered `IoValue` entries; placeholder extraction/rebuild itself is recursive, allocation-preallocated, and has no shortcut for fixed inputs.
 - `BenchCoreRoomBroadcast100Members` (`104.0 us`) is near the `~100 us` reference because the broadcast encodes the Socket.IO text/attachments once per namespace and then emits `SendText` commands for each connected member.
 - All benchmarks rotate varied inputs, consume results into kept sinks, keep every limit/validation path active, and use zero `unsafe`.
@@ -297,14 +301,14 @@ node interop/run.mjs
 
 ## Known Limitations
 
-- **Dependency Alias**: The package imports `lin-community/engine-io >=0.1.3` under the alias `engine_io` (`engine_io = { pkg = "lin-community/engine-io", version = ">=0.1.3" }`) because Lin import names cannot contain hyphens; `lin.lock` pins the registry-resolved commit.
+- **Dependency Alias**: The package imports `lin-community/engine-io >=0.1.4` under the alias `engine_io` (`engine_io = { pkg = "lin-community/engine-io", version = ">=0.1.4" }`) because Lin import names cannot contain hyphens; `lin.lock` pins the registry-resolved commit.
 - Server only: no Socket.IO client implementation, no Redis/cluster adapter, no connection state recovery, no custom parser hooks, no `json-strict` adapter layer, and no Engine.IO handshake ownership (delegated to `engine-io`). Native TLS 1.3 is supported via `SocketIoServer.ListenTls`.
 - Single process: rooms, namespaces, sockets, and pending acks live in one Sans-IO `SocketIoCore`; scaling out requires an external adapter (not provided).
 - Event queues are not inside `SocketIoCore`: callers must drain `TakeEngineCommands()` and `TakeOutputs()` (and `Tick()` outputs); `engine-io` provides bounded event/command channels and reports dropped events when full.
 - Namespace names must start with `/` (default `"/"`), must not contain `,`, and are limited to 1..128 bytes; room names are limited by `maxRoomNameLen`; event names 1..`maxEventNameLen`; args `<= maxArgs`.
 - JSON limitations: strict `std.json.ParseWith` parsing; decoded object key order follows `std.json` Map iteration (not source order); floats format with 15 significant digits (not shortest round-trip) and reject non-finite values; no `BigInt`; `Binary` only inside EVENT/ACK payloads; encoding depth guard is 256 while decode `maxJsonDepth` is capped at 128 by options validation.
 - Interop runnable entry is `src/interop_server.lin` (`lin run src -- --port 0`) because a file under `interop/` cannot import the package module; `interop/server.lin` is a documented stub and `interop/run.mjs` starts the working entry point.
-- No automatic `macos-latest` CI; supported CI matrix is Ubuntu + Windows with Lin 0.20.2.
+- No automatic `macos-latest` CI; supported CI matrix is Ubuntu + Windows tracking the stable Lin release channel (`>=0.22.0`).
 
 ## License
 

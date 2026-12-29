@@ -1,21 +1,25 @@
 # socket-io
 
+[English](README.md) | 简体中文
+
 纯 Lin 实现的 Socket.IO 协议 **v5** 服务端事件层：命名空间、房间、事件、确认回调（ack）与二进制事件。协议核心（`SocketIoCore`）是确定性的 Sans-IO 状态机——只接收 `engine_io.EngineIoEvent` 与调用方传入的 `nowMs`，产出 `engine_io.EngineIoCommand` 与 `SocketIoOutput`；核心内无 IO、无时钟、无全局变量。
 
-- 包名：`lin-community/socket-io` `0.1.3`
-- 依赖：`lin-community/engine-io >=0.1.3`、标准库（`std.json` 严格解析、`std.rand`、`std.encoding`、`std.time`、`std.tls`）
+- 包名：`lin-community/socket-io` `0.1.6`
+- Lin 版本：`>=0.22.0`
+- 依赖：`lin-community/engine-io >=0.1.4`、标准库（`std.json` 严格解析、`std.rand`、`std.encoding`、`std.time`、`std.tls`）
 - 纯 Lin：无 FFI、无 `unsafe`、无第三方原生库
 - 协议：Socket.IO protocol **v5**（`socket.io-client@4.x`，已与 `socket.io-client@4.8.1` 互通验证），底层为 Engine.IO protocol v4（`engine.io-client@6.x`）
+- 近期更新（`0.1.5`–`0.1.6`）：服务端背压循环改用有界退避轮询、`WriteJsonString` 分块直写 builder 并完成 Lin `>=0.22.0` 适配。
 
 ## 安装
 
 ```toml
 [dependencies]
-"lin-community/socket-io" = ">=0.1.3"
+"lin-community/socket-io" = ">=0.1.6"
 ```
 
 ```bash
-lin add lin-community/socket-io --version ">=0.1.3"
+lin add lin-community/socket-io --version ">=0.1.6"
 ```
 
 ## 快速开始（高层 `SocketIoServer`）
@@ -153,7 +157,7 @@ pub fun Main() -> I64 {
 
 | 函数 | 用途 |
 | :--- | :--- |
-| `ParseJson(s, maxDepth) -> IoValue ! SocketIoError` | 基于 Lin 0.20.2 `std.json.ParseWith` 的严格 RFC 8259 解析（`allowDuplicateKeys: false`）；错误为 `BadJson`，message 形如 `"iojson: <原因> at offset <n>"` |
+| `ParseJson(s, maxDepth) -> IoValue ! SocketIoError` | 基于 `std.json.ParseWith` 的严格 RFC 8259 解析（`allowDuplicateKeys: false`）；错误为 `BadJson`，message 形如 `"iojson: <原因> at offset <n>"` |
 | `StringifyJson(v) -> String ! SocketIoError` | 保序紧凑 `IoValue` 序列化；拒绝 `Binary` 与非有限浮点 |
 | `FormatFloatJson(v) -> String ! SocketIoError` | 确定性浮点格式化（15 位有效数字；`[1e-6, 1e21)` 定点，其余科学计数；不使用 `F64.ToString` 与 `Sqrt`） |
 | `EncodeSioPacket(p) -> struct(String, List[List[U8]]) ! SocketIoError` | 编码文本包 + 按顺序收集二进制附件（递归抽离占位符） |
@@ -242,7 +246,7 @@ pub fun Main() -> I64 {
 
 ## IoValue / JSON 限制
 
-JSON 层遵循 Lin 0.20.2 升级覆盖契约：解析构建在 `std.json.ParseWith`（严格 RFC 8259）+ `IoValue` 递归转换之上，序列化为保序 `IoValue` 写入器 + 确定性浮点格式化。
+JSON 层构建在 `std.json.ParseWith`（严格 RFC 8259）+ `IoValue` 递归转换之上，序列化为保序 `IoValue` 写入器 + 确定性浮点格式化（`0.1.6` 已优化为分块 `WriteJsonString` 直写 builder）。
 
 - **严格解析**：拒绝重复键、尾随字符、注释、单引号、`NaN`/`Infinity`、前导 0、`"1."`、`".5"`、未转义控制字符、非法转义、孤立 UTF-16 代理项、字符串内非法 UTF-8 以及超过 `maxDepth` 的嵌套。`1e999` 返回 `"iojson: number out of range at offset 0"`。
 - **深度**：`std.json` 按容器层数计数；`maxJsonDepth = 64` 允许 64 层容器、拒绝第 65 层（默认测试）；`maxDepth = 1` 允许一层容器。
@@ -253,7 +257,7 @@ JSON 层遵循 Lin 0.20.2 升级覆盖契约：解析构建在 `std.json.ParseWi
 
 ## 性能基线
 
-使用隔离官方 **Lin 0.21.0** 工具链在本机 `aarch64-macos` 实测（校验/限制始终生效；结果累加进 kept sink；零 `unsafe`）：
+在本机 `aarch64-macos` 上的历史基线实测（校验/限制始终生效；结果累加进 kept sink；零 `unsafe`；当前包要求 Lin `>=0.22.0`）：
 
 ```bash
 lin bench . --samples 5 --time 200ms
@@ -297,14 +301,14 @@ node interop/run.mjs
 
 ## 已知限制
 
-- **依赖别名**：本包通过别名 `engine_io` 依赖 `lin-community/engine-io >=0.1.3`（`engine_io = { pkg = "lin-community/engine-io", version = ">=0.1.3" }`），因为 Lin 导入名不允许连字符；`lin.lock` 固定注册表解析出的提交。
+- **依赖别名**：本包通过别名 `engine_io` 依赖 `lin-community/engine-io >=0.1.4`（`engine_io = { pkg = "lin-community/engine-io", version = ">=0.1.4" }`），因为 Lin 导入名不允许连字符；`lin.lock` 固定注册表解析出的提交。
 - 仅服务端：不实现 Socket.IO 客户端、无 Redis/集群 adapter、无连接状态恢复、无自定义 parser 钩子、无 `json-strict` 适配层、不负责 Engine.IO 握手（由 `engine-io` 负责）。原生 TLS 1.3 通过 `SocketIoServer.ListenTls` 支持。
 - 单进程：房间、命名空间、socket 与 pending ack 都在单个 Sans-IO `SocketIoCore` 内；横向扩展需外部 adapter（未提供）。
 - 事件队列不在 `SocketIoCore` 内：调用方必须排空 `TakeEngineCommands()`、`TakeOutputs()` 及 `Tick()` 返回值；`engine-io` 提供有界事件/命令通道并在满时上报丢弃计数。
 - 命名空间名必须以 `/` 开头（默认 `"/"`）、不得含 `,`、长度 1..128 字节；房间名受 `maxRoomNameLen` 限制；事件名 1..`maxEventNameLen`；参数个数 `<= maxArgs`。
 - JSON 限制：解析使用严格 `std.json.ParseWith`；解码对象键顺序为 `std.json` Map 迭代顺序（非源文本顺序）；浮点按 15 位有效数字格式化（非最短往返）并拒绝非有限值；无 `BigInt`；`Binary` 仅允许在 EVENT/ACK 载荷中；编码深度守卫 256，选项校验将解码 `maxJsonDepth` 上限限制为 128。
 - 互通可运行入口为 `src/interop_server.lin`（`lin run src -- --port 0`），因为 `interop/` 子目录文件无法导入当前包模块；`interop/server.lin` 为说明存根，`interop/run.mjs` 启动可用入口。
-- CI 不自动挂 `macos-latest`；标准矩阵为 Ubuntu + Windows、Lin 0.20.2。
+- CI 不自动挂 `macos-latest`；标准矩阵为 Ubuntu + Windows，跟踪稳定 Lin 发布通道（`>=0.22.0`）。
 
 ## 许可证
 
