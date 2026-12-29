@@ -12,9 +12,9 @@ import std.runtime
 import std.time
 import std.tls
 
-pub type SioConnectHandler = (SocketIoServer, I64, String, String) -> Unit
-pub type SioEventHandler = (SocketIoServer, I64, List[IoValue]) -> Unit
-pub type SioDisconnectHandler = (SocketIoServer, I64, String) -> Unit
+pub alias SioConnectHandler = (SocketIoServer, I64, String, String) -> Unit
+pub alias SioEventHandler = (SocketIoServer, I64, List[IoValue]) -> Unit
+pub alias SioDisconnectHandler = (SocketIoServer, I64, String) -> Unit
 
 struct SioServerState {
 	engine: EngineIoServer
