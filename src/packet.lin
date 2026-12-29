@@ -49,8 +49,9 @@ fun ValidateNsp(nsp: String) -> Unit ! SocketIoError {
 	}
 	var i: I64 = 0
 	for i < nsp.Len() {
-		if nsp.ByteAt(i) == b',' {
-			return .Err(BadPacket("namespace must not contain ','"))
+		let b = nsp.ByteAt(i)
+		if b == b',' || b < 0x20u8 || b == 0x7fu8 {
+			return .Err(BadPacket("namespace contains forbidden character"))
 		}
 		i += 1
 	}
@@ -207,9 +208,7 @@ pub fun ScanSioHeader(text: String, maxAttachments: I64, maxDepth: I64) -> SioHe
 			return .Err(BadPacket("unterminated namespace"))
 		}
 		let ns = text.Slice(nsStart, comma)
-		if ns.Len() > 128 {
-			return .Err(BadPacket("namespace too long"))
-		}
+		try ValidateNsp(ns)
 		nsp = ns
 		pos = comma + 1
 	}

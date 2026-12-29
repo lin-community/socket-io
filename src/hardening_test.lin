@@ -1,0 +1,124 @@
+//! Adversarial packet-smuggling, broadcast-error propagation, and concurrent `--race` tests for `socket-io`.
+
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestBroadcastPropagatesEncodeAndValidationErrors(t: ^testing.Test) {
+	var opts = SocketIoOptions.Default()
+	opts.maxPacketBytes = 1024
+	opts.maxEventNameLen = 16
+	var core = NewCore(t, opts)
+	let c1 = FeedConnect(t, var core, 1, "0")
+	t.AssertOk(core.Join(c1.0, "alerts"))
+
+	// 1. Oversized text broadcast to room must return TooLarge instead of silently dropping!
+	let bigText = RepeatStrCore("Z", 1200)
+	let eRoomText = t.AssertErr(core.EmitToRoom("alerts", "msg", [IoValue.Str(bigText)]))
+	t.Assert(eRoomText.kind == .TooLarge, "expected TooLarge on oversized room text broadcast")
+
+	// 2. Oversized binary broadcast to room must return TooLarge instead of silently dropping!
+	let bigBin = List[U8].WithCapacity(1200)
+	var i: I64 = 0
+	for i < 1200 {
+		bigBin.Push(0xAAu8)
+		i += 1
+	}
+	let eRoomBin = t.AssertErr(core.EmitToRoom("alerts", "bin", [IoValue.Binary(bigBin)]))
+	t.Assert(eRoomBin.kind == .TooLarge, "expected TooLarge on oversized room binary broadcast")
+
+	// 3. Oversized event name on namespace broadcast must return Limit instead of silently dropping!
+	let eNspName = t.AssertErr(core.EmitToNamespace("/", "event-name-way-too-long-for-limit", []))
+	t.Assert(eNspName.kind == .Limit, "expected Limit on oversized event name in EmitToNamespace")
+
+	// 4. Valid small broadcast still succeeds cleanly.
+	t.AssertOk(core.EmitToRoom("alerts", "ping", [IoValue.Str("ok")]))
+	t.Equal(core.TakeEngineCommands().Len(), 1)
+}
+
+@Test
+fun TestNamespaceCrlfControlSmugglingAndMalformedPacketGuards(t: ^testing.Test) {
+	// Namespace containing CR, LF, NUL, or control bytes must be rejected in both ValidateNamespaceName and ScanSioHeader.
+	let badNsps: List[String] = [
+		"/chat\r\n2[\"evil\"]", "/chat\nevil", "/chat\0null", "/chat\x07bell", "/chat\x7Fdel",
+	]
+	for bad in badNsps {
+		_ = t.AssertErr(ValidateNamespaceName(bad))
+		_ = t.AssertErr(ScanSioHeader("0" + bad + ",", 8, 32))
+	}
+
+	// Binary attachment count overflow / 0 attachments / missing '-' rejected fail-closed.
+	_ = t.AssertErr(ScanSioHeader(#"50-["ev"]"#, 8, 32))
+	_ = t.AssertErr(ScanSioHeader(#"599999999999999-["ev"]"#, 8, 32))
+	_ = t.AssertErr(ScanSioHeader(#"51["ev"]"#, 8, 32))
+
+	// Ack id > 2^53 - 1 rejected.
+	_ = t.AssertErr(ScanSioHeader(#"29007199254740992["ev"]"#, 8, 32))
+
+	// Binary attachment exceeding maxPacketBytes increments badPackets and clears pending state.
+	var opts = SocketIoOptions.Default()
+	opts.maxPacketBytes = 1024
+	var core = NewCore(t, opts)
+	_ = FeedConnect(t, var core, 1, "0")
+	_ = core.HandleEngineEvent(EvText(1, #"51-["bin",{"_placeholder":true,"num":0}]"#), 0)
+	let huge = List[U8].WithCapacity(1200)
+	var i: I64 = 0
+	for i < 1200 {
+		huge.Push(1u8)
+		i += 1
+	}
+	let outs = core.HandleEngineEvent(EvBinary(1, huge), 0)
+	t.Equal(outs.Len(), 0)
+	t.Assert(core.BadPacketCount() >= 1)
+}
+
+@When(BuildTarget.HAS_THREADS)
+@Test
+fun TestConcurrentPacketCodecAndCoreRaceStress(t: ^testing.Test) {
+	let tasks: List[Task[Bool]] = []
+	var w: I64 = 0
+	for w < 4 {
+		let wid = w
+		let tk = spawn {
+			var ok = true
+			var i: I64 = 0
+			for i < 100 {
+				let bin: List[U8] = [(wid & 0xff) as U8, (i & 0xff) as U8, 0x42u8]
+				let pkt = SioPacket{
+					kind: .BinaryEvent
+					nsp: "/chat"
+					ackId: .Some((i + 1) as U64)
+					data: IoValue.Arr([IoValue.Str("msg"), IoValue.Binary(bin)])
+				}
+				match EncodeSioPacket(pkt) {
+					.Ok(enc) => match DecodeSioPacket(enc.0, enc.1, 8, 32) {
+						.Ok(dec) => {
+							if dec.nsp != "/chat" || dec.kind != .BinaryEvent {
+								ok = false
+								break
+							}
+						}
+						.Err(_) => {
+							ok = false
+							break
+						}
+					}
+					.Err(_) => {
+						ok = false
+						break
+					}
+				}
+				i += 1
+			}
+			ok
+		}
+		tasks.Push(tk)
+		w += 1
+	}
+	var wi: I64 = 0
+	for wi < tasks.Len() {
+		t.Assert(tasks[wi].Join(), "concurrent socket-io packet codec worker must succeed")
+		wi += 1
+	}
+}

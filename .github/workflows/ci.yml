@@ -20,6 +20,11 @@ jobs:
       LIN_VERSION: "0.22.0-rc.1"
 
     steps:
+      - name: Configure Git LF (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
 
       - name: Install Lin (Unix)
@@ -42,13 +47,21 @@ jobs:
         run: lin --version
 
       - name: Fetch dependencies
-        run: lin fetch .
+        run: lin fetch --locked .
 
       - name: Format check
         run: lin fmt --check .
 
       - name: Type check
-        run: lin check --deny-warnings .
+        run: lin check --deny-warnings --include-tests .
+
+      - name: Cross-target check (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          lin check --deny-warnings --target x86_64-linux .
+          lin check --deny-warnings --target x86_64-windows .
+          lin check --deny-warnings --target wasm32-wasi .
 
       - name: Run tests
         run: lin test --no-cache .
@@ -82,6 +95,11 @@ jobs:
       LIN_VERSION: "0.22.0-rc.1"
 
     steps:
+      - name: Configure Git LF (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
 
       - name: Install Lin (Unix)

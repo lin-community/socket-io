@@ -212,11 +212,8 @@ def SocketIoCore {
 		.Ok(.())
 	}
 
-	fun BroadcastEvent(var self, ids: List[I64], event: String, args: List[IoValue]) {
-		match self.ValidateEmitArgs(event, args) {
-			.Ok(_) => {}
-			.Err(_) => return
-		}
+	fun BroadcastEvent(var self, ids: List[I64], event: String, args: List[IoValue]) -> Unit ! SocketIoError {
+		try self.ValidateEmitArgs(event, args)
 		let data = BuildEventData(event, args)
 		if !IoValueHasBinary(data) {
 			// Pure-text broadcast: group target Engine.IO sessions by namespace,
@@ -254,21 +251,17 @@ def SocketIoCore {
 					ackId: .None
 					data: data
 				}
-				match self.EncodeForSend(pkt) {
-					.Ok(enc) => {
-						if enc.1.Len() == 0 {
-							self.PushCommand(EngineIoCommand.BroadcastText{ sessions: groupSessions[g]; text: enc.0 })
-						} else {
-							for sess in groupSessions[g] {
-								self.SendEncoded(sess, enc)
-							}
-						}
+				let enc = try self.EncodeForSend(pkt)
+				if enc.1.Len() == 0 {
+					self.PushCommand(EngineIoCommand.BroadcastText{ sessions: groupSessions[g]; text: enc.0 })
+				} else {
+					for sess in groupSessions[g] {
+						self.SendEncoded(sess, enc)
 					}
-					.Err(_) => {}
 				}
 				g += 1
 			}
-			return
+			return .Ok(.())
 		}
 		let cacheNsps: List[String] = []
 		let cacheEncs: List[struct(String, List[List[U8]])] = []
@@ -291,23 +284,18 @@ def SocketIoCore {
 							ackId: .None
 							data: data
 						}
-						match self.EncodeForSend(pkt) {
-							.Ok(enc) => {
-								cacheNsps.Push(st.nsp)
-								cacheEncs.Push(enc)
-								found = cacheNsps.Len() - 1
-							}
-							.Err(_) => {}
-						}
+						let enc = try self.EncodeForSend(pkt)
+						cacheNsps.Push(st.nsp)
+						cacheEncs.Push(enc)
+						found = cacheNsps.Len() - 1
 					}
-					if found >= 0 {
-						let enc = cacheEncs[found]
-						self.SendEncoded(st.engineSession, enc)
-					}
+					let enc = cacheEncs[found]
+					self.SendEncoded(st.engineSession, enc)
 				}
 				.None => {}
 			}
 		}
+		.Ok(.())
 	}
 
 	pub fun EmitToRoom(var self, room: String, event: String, args: List[IoValue]) -> Unit ! SocketIoError {
@@ -317,7 +305,6 @@ def SocketIoCore {
 		}
 		let ids = members.Keys()
 		self.BroadcastEvent(ids, event, args)
-		.Ok(.())
 	}
 
 	pub fun EmitToNamespace(var self, nsp: String, event: String, args: List[IoValue]) -> Unit ! SocketIoError {
@@ -333,6 +320,5 @@ def SocketIoCore {
 		}
 		let ids = members.Keys()
 		self.BroadcastEvent(ids, event, args)
-		.Ok(.())
 	}
 }

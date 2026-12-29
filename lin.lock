@@ -2,20 +2,95 @@
 version = 1
 
 [[package]]
+name = "asn1"
+git = "https://github.com/lin-community/asn1.git"
+requested = "version:>=0.1.0"
+rev = "509dfb33d5eeba5c75b6cf10b6e5f6eb0ae073cf"
+pkg = "lin-community/asn1"
+version = "0.1.4"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "bytes"
+git = "https://github.com/lin-community/bytes.git"
+requested = "version:^0.3.6"
+rev = "d896b42a9a32ba5d89d87c6d13332b731f5aa4ea"
+pkg = "lin-community/bytes"
+version = "0.3.7"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
 name = "engine_io"
 git = "https://github.com/lin-community/engine-io.git"
 requested = "version:>=0.1.4"
-rev = "798708c161d3c330e9f8f40aa0375f250f43ab17"
+rev = "794e821eb02f376c382bd39327a2f8aa94f087f2"
 pkg = "lin-community/engine-io"
-version = "0.1.4"
+version = "0.1.5"
 registry = "https://linlang-dev.github.io/packages"
-deps = ["ws"]
+deps = ["smart_http", "ws"]
+
+[[package]]
+name = "gm"
+git = "https://github.com/lin-community/gm.git"
+requested = "version:>=0.3.0"
+rev = "90c4305a8588a0ab240f0ba8c34f8832bc88b876"
+pkg = "lin-community/gm"
+version = "0.3.2"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "pqc"
+git = "https://github.com/lin-community/pqc.git"
+requested = "version:>=0.2.0"
+rev = "c2375bbe78f07256b14ae06ea665cfae200bdb32"
+pkg = "lin-community/pqc"
+version = "0.2.2"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "smart_http"
+git = "https://github.com/lin-community/smart-http.git"
+requested = "version:^0.1.0"
+rev = "a54086bc2690e707bf9fe247d9a7248736e4c5eb"
+pkg = "lin-community/smart-http"
+version = "0.1.1"
+registry = "https://linlang-dev.github.io/packages"
+deps = ["bytes", "smart_socket", "tlcp", "tls"]
+
+[[package]]
+name = "smart_socket"
+git = "https://github.com/lin-community/smart-socket.git"
+requested = "version:^0.2.3"
+rev = "a50b2147080fb6a985b9ced53d21cb9c776603d6"
+pkg = "lin-community/smart-socket"
+version = "0.2.4"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "tlcp"
+git = "https://github.com/lin-community/tlcp.git"
+requested = "version:^0.1.4"
+rev = "a98f64bd183e502f78573aebad0dfc403d307b36"
+pkg = "lin-community/tlcp"
+version = "0.1.5"
+registry = "https://linlang-dev.github.io/packages"
+deps = ["asn1", "gm"]
+
+[[package]]
+name = "tls"
+git = "https://github.com/lin-community/tls.git"
+requested = "version:^0.5.0"
+rev = "2375ad01540ec5475fd70d2888d2cf770a17103e"
+pkg = "lin-community/tls"
+version = "0.5.1"
+registry = "https://linlang-dev.github.io/packages"
+deps = ["pqc"]
 
 [[package]]
 name = "ws"
 git = "https://github.com/lin-community/ws.git"
 requested = "version:>=0.5.0"
-rev = "e149769e4071638a7d76e41d725168cd7662ea60"
+rev = "624de027edb577c5934868c393b0761a13c9d83a"
 pkg = "lin-community/ws"
-version = "0.5.0"
+version = "0.5.3"
 registry = "https://linlang-dev.github.io/packages"

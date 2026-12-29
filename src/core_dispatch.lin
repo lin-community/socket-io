@@ -129,7 +129,7 @@ def SocketIoCore {
 				return
 			}
 		}
-		if pb.bytes + data.Len() > self.opts.maxPacketBytes {
+		if data.Len() > self.opts.maxPacketBytes || pb.bytes > self.opts.maxPacketBytes - data.Len() {
 			_ = self.pendingBinary.Delete(session)
 			self.badPackets += 1
 			return
