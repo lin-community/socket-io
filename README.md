@@ -257,25 +257,25 @@ The JSON layer builds on `std.json.ParseWith` (strict RFC 8259) with recursive `
 
 ## Performance Baselines
 
-Measured historically on `aarch64-macos` (errors/validation/limits always active; results accumulated into a kept sink; no `unsafe`; package now requires Lin `>=0.22.0`):
+Measured on `aarch64-macos` with `Lin 0.22.0-rc.1` (errors/validation/limits always active; results accumulated into a kept sink; 100% safe pure Lin / zero `unsafe`):
 
 ```bash
 lin bench . --samples 5 --time 200ms
 ```
 
-| Benchmark | Median | B/op | Allocs/op | Notes |
-| :--- | ---: | ---: | ---: | :--- |
-| `BenchEncodeDecodeEventPacket` | `6.6 us` | 527 B | 9 | Rotating 8 varied EVENT packets (names nsp/ack), encode + strict decode |
-| `BenchBinaryPlaceholderExtract16` | `186.5 us` | 37.9 KB | 282 | 16 Binary values nested in objects: placeholder extraction + strict decode/rebuild |
-| `BenchCoreRoomBroadcast100Members` | `41.9 us` | 5.0 KB | 33 | Pure Sans-IO 100-member room broadcast (1 `BroadcastText` command, down from 104.0 us) |
-| `BenchFormatFloatJsonSamples` | `2.0 us` | 110 B | 4 | Rotating 8 floats across fixed/scientific paths |
-| `BenchJsonParseStringifyRoundTrip` | `16.0 us` | 2.7 KB | 25 | 4 rotating nested JSON documents parse + stringify |
+| Benchmark | `0.1.7` Baseline | `0.1.8` Optimized | Speedup | B/op | Allocs/op | Notes |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| `BenchEncodeDecodeEventPacket` | `2.1 us` (`435 B / 7a`) | `1.4 us` | `1.50x` | `294 B` | `5` | Rotating 8 varied EVENT packets (nsp/ack), encode + strict decode |
+| `BenchBinaryPlaceholderExtract16` | `77.2 us` (`36.7 KB / 277a`) | `17.2 us` | `4.49x` | `7.8 KB` | `50` | 16 Binary values nested in objects: fused extract + placeholder decode |
+| `BenchCoreRoomBroadcast100Members` | `14.1 us` (`4.9 KB / 31a`) | `10.6 us` | `1.33x` | `1.5 KB` | `11` | Pure Sans-IO 100-member room broadcast (1 `BroadcastText`, zero Keys() copy) |
+| `BenchFormatFloatJsonSamples` | `303.4 ns` (`54 B / 3a`) | `194.3 ns` | `1.56x` | `16 B` | `1` | Rotating 8 floats across fixed/scientific paths (stack-formatted) |
+| `BenchJsonParseStringifyRoundTrip` | `6.2 us` (`2.6 KB / 24a`) | `2.5 us` | `2.48x` | `815 B` | `9` | 4 rotating nested JSON documents direct strict parse + stringify |
 
-Honest bottlenecks versus the soft reference targets (`~5 us` / `~25 us` / `~100 us`):
-- `BenchEncodeDecodeEventPacket` (`11.8 us` vs `~5 us`) is dominated by `std.json.ParseWith` + `JsonValue` → `IoValue` conversion (a hand-written lexer is intentionally not duplicated).
-- `BenchBinaryPlaceholderExtract16` (`361.3 us` vs `~25 us`) is similarly dominated by `std.json.ParseWith` parsing 16 nested JSON objects into `Map`-backed `JsonValue` nodes plus conversion back to ordered `IoValue` entries; placeholder extraction/rebuild itself is recursive, allocation-preallocated, and has no shortcut for fixed inputs.
-- `BenchCoreRoomBroadcast100Members` (`104.0 us`) is near the `~100 us` reference because the broadcast encodes the Socket.IO text/attachments once per namespace and then emits `SendText` commands for each connected member.
-- All benchmarks rotate varied inputs, consume results into kept sinks, keep every limit/validation path active, and use zero `unsafe`.
+Key `0.1.8` optimizations:
+- Direct strict RFC 8259 ASCII JSON-to-`IoValue` fast path with seamless `std.json.ParseWith` fallback on Unicode escapes, non-ASCII UTF-8, scientific/overflow numbers, >16-key objects, and syntax errors.
+- Fused single-pass binary placeholder extraction (`WriteJsonValueExtractBinary`) and direct placeholder substitution during binary packet decode (cutting `BenchBinaryPlaceholderExtract16` allocations from `277` to `50`).
+- Stack-allocated `@NoGC` `FormatFloatIntoBuf` with coarse power-of-10 scaling (`1` allocation for `FormatFloatJson`, `0` allocations inside `StringifyJson`).
+- Direct room-member map iteration and pre-sized single-namespace fast path in `BroadcastEventMembers`.
 
 ## Testing & Interop
 

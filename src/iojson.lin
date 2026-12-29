@@ -50,10 +50,526 @@ fun JsonToIo(v: json.Value) -> IoValue ! SocketIoError {
 	}
 }
 
+const POW10_F64: Array[F64, 16] = [
+	1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0,
+	10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0,
+	1000000000000000.0,
+]
+
+struct FastJsonParser {
+	src: String
+	raw: Slice[U8]
+	n: I64
+	pos: I64
+	maxDepth: I64
+	ok: Bool
+	resolveBinary: Bool
+	attachments: ?List[List[U8]]
+	used: ?List[Bool]
+}
+
+def FastJsonParser {
+	@Inline
+	fun SkipWs(var self) {
+		var p = self.pos
+		let n = self.n
+		let raw = self.raw
+		for p < n {
+			let b = raw[p]
+			if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+				p += 1
+			} else {
+				break
+			}
+		}
+		self.pos = p
+	}
+
+	fun ParseString(var self) -> String {
+		var p = self.pos
+		let n = self.n
+		let raw = self.raw
+		if p >= n || raw[p] != b'"' {
+			self.ok = false
+			return ""
+		}
+		p += 1
+		let start = p
+		for p < n {
+			let b = raw[p]
+			if b == b'"' {
+				self.pos = p + 1
+				if p == start {
+					return ""
+				}
+				return self.src.Slice(start, p)
+			}
+			if b == b'\\' {
+				break
+			}
+			if b < 0x20u8 || b >= 0x80u8 {
+				// Control byte (invalid) or non-ASCII UTF-8: let std.json validate strictly.
+				self.ok = false
+				return ""
+			}
+			p += 1
+		}
+		if p >= n {
+			self.ok = false
+			return ""
+		}
+		// Escaped ASCII string slow path (falls back to std.json on \uXXXX or non-ASCII).
+		let initCap = if n - start < 64 { n - start } else { 64 }
+		let sb = StringBuilder.WithCapacity(initCap)
+		if p > start {
+			sb.Append(self.src.Slice(start, p))
+		}
+		var chunkStart = p
+		for p < n {
+			let b = raw[p]
+			if b == b'"' {
+				if p > chunkStart {
+					sb.Append(self.src.Slice(chunkStart, p))
+				}
+				self.pos = p + 1
+				return sb.Build()
+			}
+			if b < 0x20u8 || b >= 0x80u8 {
+				self.ok = false
+				return ""
+			}
+			if b == b'\\' {
+				if p > chunkStart {
+					sb.Append(self.src.Slice(chunkStart, p))
+				}
+				p += 1
+				if p >= n {
+					self.ok = false
+					return ""
+				}
+				let esc = raw[p]
+				match esc {
+					b'"' => sb.AppendByte(b'"')
+					b'\\' => sb.AppendByte(b'\\')
+					b'/' => sb.AppendByte(b'/')
+					b'b' => sb.AppendByte(0x08u8)
+					b'f' => sb.AppendByte(0x0Cu8)
+					b'n' => sb.AppendByte(b'\n')
+					b'r' => sb.AppendByte(b'\r')
+					b't' => sb.AppendByte(b'\t')
+					_ => {
+						self.ok = false
+						return ""
+					}
+				}
+				p += 1
+				chunkStart = p
+				continue
+			}
+			p += 1
+		}
+		self.ok = false
+		""
+	}
+
+	fun ParseNumber(var self) -> IoValue {
+		var p = self.pos
+		let n = self.n
+		let raw = self.raw
+		var neg = false
+		if p < n && raw[p] == b'-' {
+			neg = true
+			p += 1
+		}
+		if p >= n {
+			self.ok = false
+			return IoValue.Null
+		}
+		let first = raw[p]
+		if first < b'0' || first > b'9' {
+			self.ok = false
+			return IoValue.Null
+		}
+		var intVal: I64 = 0
+		var sigDigits: I64 = 0
+		if first == b'0' {
+			p += 1
+			if p < n && raw[p] >= b'0' && raw[p] <= b'9' {
+				// Leading zero (invalid JSON) -> fallback.
+				self.ok = false
+				return IoValue.Null
+			}
+		} else {
+			for p < n {
+				let b = raw[p]
+				if b < b'0' || b > b'9' {
+					break
+				}
+				if sigDigits >= 18 {
+					self.ok = false
+					return IoValue.Null
+				}
+				intVal = intVal * 10 + (b - b'0') as I64
+				sigDigits += 1
+				p += 1
+			}
+		}
+		if p < n && (raw[p] == b'.' || raw[p] == b'e' || raw[p] == b'E') {
+			if raw[p] != b'.' {
+				self.ok = false
+				return IoValue.Null
+			}
+			p += 1
+			if p >= n || raw[p] < b'0' || raw[p] > b'9' {
+				self.ok = false
+				return IoValue.Null
+			}
+			var combined = intVal
+			var totalDigits = sigDigits
+			var fracDigits: I64 = 0
+			for p < n {
+				let b = raw[p]
+				if b < b'0' || b > b'9' {
+					break
+				}
+				fracDigits += 1
+				if combined != 0 || b != b'0' {
+					totalDigits += 1
+				}
+				if totalDigits > 15 || fracDigits > 15 {
+					self.ok = false
+					return IoValue.Null
+				}
+				combined = combined * 10 + (b - b'0') as I64
+				p += 1
+			}
+			if p < n && (raw[p] == b'e' || raw[p] == b'E') {
+				self.ok = false
+				return IoValue.Null
+			}
+			if neg && combined == 0 {
+				self.ok = false
+				return IoValue.Null
+			}
+			self.pos = p
+			let f = combined as F64 / POW10_F64[fracDigits]
+			return IoValue.Float(if neg { -f } else { f })
+		}
+		if neg && intVal == 0 {
+			// Preserve `-0` -> Float(-0.0) via std.json.
+			self.ok = false
+			return IoValue.Null
+		}
+		self.pos = p
+		IoValue.Int(if neg { -intVal } else { intVal })
+	}
+
+	fun TryParseBinaryPlaceholderObj(var self) -> ?IoValue {
+		// Fast path for exact canonical Socket.IO placeholder: {"_placeholder":true,"num":<idx>}
+		let savePos = self.pos
+		var p = savePos
+		let n = self.n
+		let raw = self.raw
+		// Minimal length of `"_placeholder":true,"num":0}` is 28 bytes.
+		if n - p < 28 {
+			return .None
+		}
+		// Match `"_placeholder"` (14 bytes)
+		if raw[p] != b'"' || raw[p + 1] != b'_' || raw[p + 2] != b'p' || raw[p + 3] != b'l' ||
+				raw[p + 4] != b'a' || raw[p + 5] != b'c' || raw[p + 6] != b'e' ||
+				raw[p + 7] != b'h' || raw[p + 8] != b'o' || raw[p + 9] != b'l' ||
+				raw[p + 10] != b'd' || raw[p + 11] != b'e' || raw[p + 12] != b'r' ||
+				raw[p + 13] != b'"' {
+			return .None
+		}
+		p += 14
+		if raw[p] != b':' || raw[p + 1] != b't' || raw[p + 2] != b'r' || raw[p + 3] != b'u' ||
+				raw[p + 4] != b'e' || raw[p + 5] != b',' || raw[p + 6] != b'"' ||
+				raw[p + 7] != b'n' || raw[p + 8] != b'u' || raw[p + 9] != b'm' ||
+				raw[p + 10] != b'"' || raw[p + 11] != b':' {
+			return .None
+		}
+		p += 12
+		if p >= n || raw[p] < b'0' || raw[p] > b'9' {
+			return .None
+		}
+		var num: I64 = 0
+		if raw[p] == b'0' {
+			p += 1
+			if p < n && raw[p] >= b'0' && raw[p] <= b'9' {
+				return .None
+			}
+		} else {
+			for p < n {
+				let b = raw[p]
+				if b < b'0' || b > b'9' {
+					break
+				}
+				if num > 100000000 {
+					return .None
+				}
+				num = num * 10 + (b - b'0') as I64
+				p += 1
+			}
+		}
+		if p >= n || raw[p] != b'}' {
+			return .None
+		}
+		let atts = match self.attachments {
+			.Some(a) => a
+			.None => return .None
+		}
+		let used = match self.used {
+			.Some(u) => u
+			.None => return .None
+		}
+		if num < 0 || num >= atts.Len() {
+			self.ok = false
+			return .None
+		}
+		self.pos = p + 1
+		used.Set(num, true)
+		.Some(IoValue.Binary(atts[num]))
+	}
+
+	fun ParseValue(var self, depth: I64) -> IoValue {
+		self.SkipWs()
+		let p = self.pos
+		let n = self.n
+		if p >= n {
+			self.ok = false
+			return IoValue.Null
+		}
+		let b = self.raw[p]
+		match b {
+			b'"' => IoValue.Str(self.ParseString())
+			b'[' => {
+				if depth >= self.maxDepth {
+					self.ok = false
+					return IoValue.Null
+				}
+				self.pos = p + 1
+				self.SkipWs()
+				if self.pos < n && self.raw[self.pos] == b']' {
+					self.pos += 1
+					return IoValue.Arr([])
+				}
+				let items: List[IoValue] = List[IoValue].WithCapacity(4)
+				for true {
+					let item = self.ParseValue(depth + 1)
+					if !self.ok {
+						return IoValue.Null
+					}
+					items.Push(item)
+					self.SkipWs()
+					if self.pos >= n {
+						self.ok = false
+						return IoValue.Null
+					}
+					let sep = self.raw[self.pos]
+					if sep == b',' {
+						self.pos += 1
+						continue
+					}
+					if sep == b']' {
+						self.pos += 1
+						return IoValue.Arr(items)
+					}
+					self.ok = false
+					return IoValue.Null
+				}
+				IoValue.Null
+			}
+			b'{' => {
+				if depth >= self.maxDepth {
+					self.ok = false
+					return IoValue.Null
+				}
+				self.pos = p + 1
+				self.SkipWs()
+				if self.pos < n && self.raw[self.pos] == b'}' {
+					self.pos += 1
+					return IoValue.Obj([])
+				}
+				if self.resolveBinary {
+					match self.TryParseBinaryPlaceholderObj() {
+						.Some(binVal) => return binVal
+						.None => {
+							if !self.ok {
+								return IoValue.Null
+							}
+						}
+					}
+				}
+				let entries: List[IoEntry] = List[IoEntry].WithCapacity(4)
+				for true {
+					self.SkipWs()
+					let key = self.ParseString()
+					if !self.ok {
+						return IoValue.Null
+					}
+					// Strict duplicate-key guard; fall back to std.json for >16-key objects.
+					if entries.Len() >= 16 {
+						self.ok = false
+						return IoValue.Null
+					}
+					var di: I64 = 0
+					for di < entries.Len() {
+						if entries[di].key == key {
+							self.ok = false
+							return IoValue.Null
+						}
+						di += 1
+					}
+					self.SkipWs()
+					if self.pos >= n || self.raw[self.pos] != b':' {
+						self.ok = false
+						return IoValue.Null
+					}
+					self.pos += 1
+					let val = self.ParseValue(depth + 1)
+					if !self.ok {
+						return IoValue.Null
+					}
+					entries.Push(IoEntry{ key: key; val: val })
+					self.SkipWs()
+					if self.pos >= n {
+						self.ok = false
+						return IoValue.Null
+					}
+					let sep = self.raw[self.pos]
+					if sep == b',' {
+						self.pos += 1
+						continue
+					}
+					if sep == b'}' {
+						self.pos += 1
+						if self.resolveBinary && entries.Len() == 2 {
+							match HasPlaceholderShape(entries) {
+								.Some(num) => {
+									let atts = match self.attachments {
+										.Some(a) => a
+										.None => {
+											self.ok = false
+											return IoValue.Null
+										}
+									}
+									let used = match self.used {
+										.Some(u) => u
+										.None => {
+											self.ok = false
+											return IoValue.Null
+										}
+									}
+									if num < 0 || num >= atts.Len() {
+										self.ok = false
+										return IoValue.Null
+									}
+									used.Set(num, true)
+									return IoValue.Binary(atts[num])
+								}
+								.None => {}
+							}
+						}
+						return IoValue.Obj(entries)
+					}
+					self.ok = false
+					return IoValue.Null
+				}
+				IoValue.Null
+			}
+			b't' => {
+				if n - p >= 4 && self.raw[p + 1] == b'r' && self.raw[p + 2] == b'u' && self.raw[p + 3] == b'e' {
+					self.pos = p + 4
+					return IoValue.Bool(true)
+				}
+				self.ok = false
+				IoValue.Null
+			}
+			b'f' => {
+				if n - p >= 5 && self.raw[p + 1] == b'a' && self.raw[p + 2] == b'l' &&
+						self.raw[p + 3] == b's' && self.raw[p + 4] == b'e' {
+					self.pos = p + 5
+					return IoValue.Bool(false)
+				}
+				self.ok = false
+				IoValue.Null
+			}
+			b'n' => {
+				if n - p >= 4 && self.raw[p + 1] == b'u' && self.raw[p + 2] == b'l' && self.raw[p + 3] == b'l' {
+					self.pos = p + 4
+					return IoValue.Null
+				}
+				self.ok = false
+				IoValue.Null
+			}
+			_ => self.ParseNumber()
+		}
+	}
+}
+
+fun TryFastParseJson(s: String, maxDepth: I64) -> ?IoValue {
+	if maxDepth < 0 {
+		return .None
+	}
+	let raw = s.Bytes()
+	var parser = FastJsonParser{
+		src: s
+		raw: raw
+		n: raw.Len()
+		pos: 0
+		maxDepth: maxDepth
+		ok: true
+		resolveBinary: false
+		attachments: .None
+		used: .None
+	}
+	let val = parser.ParseValue(0)
+	if !parser.ok {
+		return .None
+	}
+	parser.SkipWs()
+	if parser.pos != parser.n {
+		return .None
+	}
+	.Some(val)
+}
+
+fun TryFastParseJsonWithBinary(s: String, maxDepth: I64, attachments: List[List[U8]], used: List[Bool]) -> ?IoValue {
+	if maxDepth < 0 {
+		return .None
+	}
+	let raw = s.Bytes()
+	var parser = FastJsonParser{
+		src: s
+		raw: raw
+		n: raw.Len()
+		pos: 0
+		maxDepth: maxDepth
+		ok: true
+		resolveBinary: true
+		attachments: .Some(attachments)
+		used: .Some(used)
+	}
+	let val = parser.ParseValue(0)
+	if !parser.ok {
+		return .None
+	}
+	parser.SkipWs()
+	if parser.pos != parser.n {
+		return .None
+	}
+	.Some(val)
+}
+
 /// Parses a strict RFC 8259 JSON value into `IoValue` (object key order follows `std.json` Map
 /// iteration order; duplicate keys, invalid UTF-8, lone surrogates, leading zeros, and depth
 /// greater than `maxDepth` are rejected).
 pub fun ParseJson(s: String, maxDepth: I64) -> IoValue ! SocketIoError {
+	match TryFastParseJson(s, maxDepth) {
+		.Some(v) => return .Ok(v)
+		.None => {}
+	}
 	let opts = json.ParseConfig{ allowDuplicateKeys: false; maxDepth: maxDepth }
 	let parsed = match json.ParseWith(s, opts) {
 		.Ok(v) => v
@@ -74,11 +590,12 @@ const HEX_LOWER: Slice[U8] = b"0123456789abcdef"
 
 fun WriteJsonString(sb: StringBuilder, s: String) {
 	sb.AppendByte(b'"')
-	let n = s.Len()
+	let raw = s.Bytes()
+	let n = raw.Len()
 	var i: I64 = 0
 	var chunkStart: I64 = 0
 	for i < n {
-		let b = s.ByteAt(i)
+		let b = raw[i]
 		if b == b'"' || b == b'\\' || b < 0x20u8 {
 			if i > chunkStart {
 				sb.Append(s.Slice(chunkStart, i))
@@ -110,7 +627,11 @@ fun WriteJsonString(sb: StringBuilder, s: String) {
 		}
 		i += 1
 	}
-	if chunkStart < n {
+	if chunkStart == 0 {
+		if n > 0 {
+			sb.Append(s)
+		}
+	} else if chunkStart < n {
 		sb.Append(s.Slice(chunkStart, n))
 	}
 	sb.AppendByte(b'"')
@@ -130,10 +651,7 @@ fun WriteJsonValue(sb: StringBuilder, v: IoValue, depth: I64) -> Unit ! SocketIo
 			}
 		}
 		.Int(n) => sb.AppendI64(n)
-		.Float(f) => {
-			let formatted = try FormatFloatJson(f)
-			sb.Append(formatted)
-		}
+		.Float(f) => try WriteFloatJson(sb, f)
 		.Str(s) => WriteJsonString(sb, s)
 		.Arr(items) => {
 			sb.AppendByte(b'[')
@@ -168,23 +686,105 @@ fun WriteJsonValue(sb: StringBuilder, v: IoValue, depth: I64) -> Unit ! SocketIo
 	.Ok(.())
 }
 
-/// Formats an `F64` as JSON (15 significant digits, no `F64.ToString`, no `Sqrt`):
-/// `|v| < 1e-6` or `|v| >= 1e21` uses scientific notation, otherwise fixed-point.
-pub fun FormatFloatJson(v: F64) -> String ! SocketIoError {
-	if !math.IsFinite(v) {
-		return .Err(SocketIoError.New(.BadJson, "iojson: non-finite float"))
+fun WriteJsonValueExtractBinary(
+	sb: StringBuilder,
+	v: IoValue,
+	attachments: List[List[U8]],
+	depth: I64,
+) -> Unit ! SocketIoError {
+	if depth > IOJSON_MAX_ENCODE_DEPTH {
+		return .Err(SocketIoError.New(.BadPacket, "max encode depth exceeded"))
 	}
+	match v {
+		.Null => sb.Append("null")
+		.Bool(b) => {
+			if b {
+				sb.Append("true")
+			} else {
+				sb.Append("false")
+			}
+		}
+		.Int(n) => sb.AppendI64(n)
+		.Float(f) => try WriteFloatJson(sb, f)
+		.Str(s) => WriteJsonString(sb, s)
+		.Binary(data) => {
+			let idx = attachments.Len()
+			attachments.Push(data)
+			sb.Append(#"{"_placeholder":true,"num":"#)
+			sb.AppendI64(idx)
+			sb.AppendByte(b'}')
+		}
+		.Arr(items) => {
+			sb.AppendByte(b'[')
+			var i: I64 = 0
+			for i < items.Len() {
+				if i > 0 {
+					sb.AppendByte(b',')
+				}
+				try WriteJsonValueExtractBinary(sb, items[i], attachments, depth + 1)
+				i += 1
+			}
+			sb.AppendByte(b']')
+		}
+		.Obj(entries) => {
+			sb.AppendByte(b'{')
+			var i: I64 = 0
+			for i < entries.Len() {
+				if i > 0 {
+					sb.AppendByte(b',')
+				}
+				WriteJsonString(sb, entries[i].key)
+				sb.AppendByte(b':')
+				try WriteJsonValueExtractBinary(sb, entries[i].val, attachments, depth + 1)
+				i += 1
+			}
+			sb.AppendByte(b'}')
+		}
+	}
+	.Ok(.())
+}
+
+@NoGC
+fun FormatFloatIntoBuf(v: F64, var out: Array[U8, 32]) -> I64 {
 	if v == 0.0 {
-		return .Ok("0")
+		out[0] = b'0'
+		return 1
 	}
-	let neg = v < 0.0
-	let sign = if neg { "-" } else { "" }
+	var pos: I64 = 0
+	if v < 0.0 {
+		out[0] = b'-'
+		pos = 1
+	}
 	let a = math.Abs(v)
 	var x = a
 	var e: I64 = 0
+	for x >= 1e16 {
+		x = x / 1e16
+		e += 16
+	}
+	if x >= 1e8 {
+		x = x / 1e8
+		e += 8
+	}
+	if x >= 1e4 {
+		x = x / 1e4
+		e += 4
+	}
 	for x >= 10.0 {
 		x = x / 10.0
 		e += 1
+	}
+	for x < 1e-15 {
+		x = x * 1e16
+		e -= 16
+	}
+	if x < 1e-7 {
+		x = x * 1e8
+		e -= 8
+	}
+	if x < 1e-3 {
+		x = x * 1e4
+		e -= 4
 	}
 	for x < 1.0 {
 		x = x * 10.0
@@ -198,72 +798,154 @@ pub fun FormatFloatJson(v: F64) -> String ! SocketIoError {
 	if mant < 100000000000000 {
 		mant = 100000000000000
 	}
-	let digits = mant.ToString()
+	// Extract exact 15 decimal digits into stack buffer without heap String allocation.
+	var digits: Array[U8, 15] = Array.Zero()
+	var di: I64 = 14
+	var rem = mant
+	for di >= 0 {
+		let q = rem / 10
+		digits[di] = (b'0' as I64 + (rem - q * 10)) as U8
+		rem = q
+		di -= 1
+	}
 	if a >= 1e-6 && a < 1e21 {
 		if e >= 0 {
 			let intLen = e + 1
-			if intLen >= digits.Len() {
-				let sb = StringBuilder.WithCapacity(intLen + 4)
-				sb.Append(sign)
-				sb.Append(digits)
-				var pad: I64 = intLen - digits.Len()
+			if intLen >= 15 {
+				var k: I64 = 0
+				for k < 15 {
+					out[pos] = digits[k]
+					pos += 1
+					k += 1
+				}
+				var pad: I64 = intLen - 15
 				for pad > 0 {
-					sb.AppendByte(b'0')
+					out[pos] = b'0'
+					pos += 1
 					pad -= 1
 				}
-				return .Ok(sb.Build())
+				return pos
 			}
-			let intPart = digits.Slice(0, intLen)
-			let fracFull = digits.Slice(intLen, digits.Len())
-			var fracEnd = fracFull.Len()
-			for fracEnd > 0 && fracFull.ByteAt(fracEnd - 1) == b'0' {
+			var k: I64 = 0
+			for k < intLen {
+				out[pos] = digits[k]
+				pos += 1
+				k += 1
+			}
+			var fracEnd: I64 = 15
+			for fracEnd > intLen && digits[fracEnd - 1] == b'0' {
 				fracEnd -= 1
 			}
-			if fracEnd == 0 {
-				return .Ok(sign + intPart)
+			if fracEnd > intLen {
+				out[pos] = b'.'
+				pos += 1
+				k = intLen
+				for k < fracEnd {
+					out[pos] = digits[k]
+					pos += 1
+					k += 1
+				}
 			}
-			return .Ok(sign + intPart + "." + fracFull.Slice(0, fracEnd))
+			return pos
 		} else {
-			let sb = StringBuilder.WithCapacity(24)
-			sb.Append(sign)
-			sb.Append("0.")
+			out[pos] = b'0'
+			out[pos + 1] = b'.'
+			pos += 2
 			var z: I64 = -e - 1
 			for z > 0 {
-				sb.AppendByte(b'0')
+				out[pos] = b'0'
+				pos += 1
 				z -= 1
 			}
-			let fracFull = digits
-			var fracEnd = fracFull.Len()
-			for fracEnd > 0 && fracFull.ByteAt(fracEnd - 1) == b'0' {
+			var fracEnd: I64 = 15
+			for fracEnd > 0 && digits[fracEnd - 1] == b'0' {
 				fracEnd -= 1
 			}
-			sb.Append(fracFull.Slice(0, fracEnd))
-			return .Ok(sb.Build())
+			var k: I64 = 0
+			for k < fracEnd {
+				out[pos] = digits[k]
+				pos += 1
+				k += 1
+			}
+			return pos
 		}
 	}
 	// Scientific notation: d[.ddd]e±n
-	let first = digits.Slice(0, 1)
-	let fracFull = digits.Slice(1, digits.Len())
-	var fracEnd = fracFull.Len()
-	for fracEnd > 0 && fracFull.ByteAt(fracEnd - 1) == b'0' {
+	out[pos] = digits[0]
+	pos += 1
+	var fracEnd: I64 = 15
+	for fracEnd > 1 && digits[fracEnd - 1] == b'0' {
 		fracEnd -= 1
 	}
-	let sb = StringBuilder.WithCapacity(24)
-	sb.Append(sign)
-	sb.Append(first)
-	if fracEnd > 0 {
-		sb.AppendByte(b'.')
-		sb.Append(fracFull.Slice(0, fracEnd))
+	if fracEnd > 1 {
+		out[pos] = b'.'
+		pos += 1
+		var k: I64 = 1
+		for k < fracEnd {
+			out[pos] = digits[k]
+			pos += 1
+			k += 1
+		}
 	}
-	sb.AppendByte(b'e')
+	out[pos] = b'e'
+	pos += 1
+	var expAbs = e
 	if e < 0 {
-		sb.AppendByte(b'-')
-		sb.AppendI64(-e)
+		out[pos] = b'-'
+		expAbs = -e
 	} else {
-		sb.AppendByte(b'+')
-		sb.AppendI64(e)
+		out[pos] = b'+'
 	}
-	.Ok(sb.Build())
+	pos += 1
+	var expBuf: Array[U8, 4] = Array.Zero()
+	var eLen: I64 = 0
+	if expAbs == 0 {
+		expBuf[0] = b'0'
+		eLen = 1
+	} else {
+		var tmp = expAbs
+		for tmp > 0 {
+			let q = tmp / 10
+			expBuf[eLen] = (b'0' as I64 + (tmp - q * 10)) as U8
+			eLen += 1
+			tmp = q
+		}
+	}
+	var ei = eLen - 1
+	for ei >= 0 {
+		out[pos] = expBuf[ei]
+		pos += 1
+		ei -= 1
+	}
+	pos
+}
+
+fun WriteFloatJson(sb: StringBuilder, v: F64) -> Unit ! SocketIoError {
+	if !math.IsFinite(v) {
+		return .Err(SocketIoError.New(.BadJson, "iojson: non-finite float"))
+	}
+	var buf: Array[U8, 32] = Array.Zero()
+	let n = FormatFloatIntoBuf(v, var buf)
+	var i: I64 = 0
+	for i < n {
+		sb.AppendByte(buf[i])
+		i += 1
+	}
+	.Ok(.())
+}
+
+/// Formats an `F64` as JSON (15 significant digits, no `F64.ToString`, no `Sqrt`):
+/// `|v| < 1e-6` or `|v| >= 1e21` uses scientific notation, otherwise fixed-point.
+pub fun FormatFloatJson(v: F64) -> String ! SocketIoError {
+	if !math.IsFinite(v) {
+		return .Err(SocketIoError.New(.BadJson, "iojson: non-finite float"))
+	}
+	if v == 0.0 {
+		return .Ok("0")
+	}
+	var buf: Array[U8, 32] = Array.Zero()
+	let n = FormatFloatIntoBuf(v, var buf)
+	.Ok(String.FromBytes(buf.AsSlice()[0..n]))
 }
 
 /// Returns `true` when `v` contains any `IoValue.Binary` value (recursively).

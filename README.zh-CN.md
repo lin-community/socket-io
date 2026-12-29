@@ -257,25 +257,25 @@ JSON 层构建在 `std.json.ParseWith`（严格 RFC 8259）+ `IoValue` 递归转
 
 ## 性能基线
 
-在本机 `aarch64-macos` 上的历史基线实测（校验/限制始终生效；结果累加进 kept sink；零 `unsafe`；当前包要求 Lin `>=0.22.0`）：
+在 `aarch64-macos`（`Lin 0.22.0-rc.1`，校验/限制始终生效；结果累加进 kept sink；100% 安全纯 Lin / 零 `unsafe`）下实测：
 
 ```bash
 lin bench . --samples 5 --time 200ms
 ```
 
-| 基准 | 中位数 | B/op | allocs/op | 说明 |
-| :--- | ---: | ---: | ---: | :--- |
-| `BenchEncodeDecodeEventPacket` | `6.6 us` | 527 B | 9 | 轮转 8 组多样 EVENT 包（不同 nsp/ack），编码 + 严格解码 |
-| `BenchBinaryPlaceholderExtract16` | `186.5 us` | 37.9 KB | 282 | 16 个嵌套对象内的 Binary：占位符抽离 + 严格解码重建 |
-| `BenchCoreRoomBroadcast100Members` | `41.9 us` | 5.0 KB | 33 | 纯 Sans-IO 100 成员房间广播（单条 `BroadcastText` 命令，较 104.0 us 提速 2.5×） |
-| `BenchFormatFloatJsonSamples` | `2.0 us` | 110 B | 4 | 轮转 8 个覆盖定点/科学计数的浮点 |
-| `BenchJsonParseStringifyRoundTrip` | `16.0 us` | 2.7 KB | 25 | 4 篇嵌套 JSON 文档解析 + 序列化 |
+| 基准 | `0.1.7` 基线 | `0.1.8` 优化后 | 加速比 | B/op | allocs/op | 说明 |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| `BenchEncodeDecodeEventPacket` | `2.1 us` (`435 B / 7a`) | `1.4 us` | `1.50x` | `294 B` | `5` | 轮转 8 组多样 EVENT 包（nsp/ack），编码 + 严格解码 |
+| `BenchBinaryPlaceholderExtract16` | `77.2 us` (`36.7 KB / 277a`) | `17.2 us` | `4.49x` | `7.8 KB` | `50` | 16 个嵌套对象内 Binary：融合抽离 + 解析期直替占位符 |
+| `BenchCoreRoomBroadcast100Members` | `14.1 us` (`4.9 KB / 31a`) | `10.6 us` | `1.33x` | `1.5 KB` | `11` | 纯 Sans-IO 100 成员房间广播（单条 `BroadcastText`，零 `Keys()` 拷贝） |
+| `BenchFormatFloatJsonSamples` | `303.4 ns` (`54 B / 3a`) | `194.3 ns` | `1.56x` | `16 B` | `1` | 轮转 8 个定点/科学计数浮点（栈缓冲区直写） |
+| `BenchJsonParseStringifyRoundTrip` | `6.2 us` (`2.6 KB / 24a`) | `2.5 us` | `2.48x` | `815 B` | `9` | 4 篇嵌套 JSON 文档直通解析 + 序列化 |
 
-相对参考软目标（`~5 us` / `~25 us` / `~100 us`）的如实瓶颈说明：
-- `BenchEncodeDecodeEventPacket`（`11.8 us` vs `~5 us`）主要耗时在顶层契约要求的 `std.json.ParseWith` 与 `JsonValue` → `IoValue` 转换（未重复手写词法器）。
-- `BenchBinaryPlaceholderExtract16`（`361.3 us` vs `~25 us`）同样受限于 `std.json.ParseWith` 将 16 个嵌套 JSON 对象解析为 `Map` 支撑的 `JsonValue` 再转换回有序 `IoValue`；占位符抽离/重建本身已递归预分配且无固定输入捷径。
-- `BenchCoreRoomBroadcast100Members`（`104.0 us`）接近 `~100 us` 参考值：广播按命名空间只编码一次文本/附件，再为每个连接成员发送 `SendText` 命令。
-- 所有基准轮转多样输入、结果累加进 kept sink、全部校验/上限路径保持生效，零 `unsafe`。
+`0.1.8` 核心优化：
+- 严格 RFC 8259 ASCII JSON 直通 `IoValue` 快速路径，遇到 Unicode 转义、非 ASCII UTF-8、科学计数/溢出数值、>16 键对象或语法错误时无缝回退 `std.json.ParseWith`。
+- 单趟融合二进制占位符抽离（`WriteJsonValueExtractBinary`）与解码期直替，将 `BenchBinaryPlaceholderExtract16` 分配次数从 `277` 降至 `50`。
+- `@NoGC` 栈缓冲区 `FormatFloatIntoBuf` 搭配粗粒度 10 的幂缩放（`FormatFloatJson` 仅 `1` 次分配，`StringifyJson` 内部 `0` 分配）。
+- `BroadcastEventMembers` 直接遍历房间成员 Map 并预分配单命名空间会话列表。
 
 ## 测试与互通
 

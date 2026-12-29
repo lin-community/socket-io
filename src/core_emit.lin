@@ -212,60 +212,121 @@ def SocketIoCore {
 		.Ok(.())
 	}
 
-	fun BroadcastEvent(var self, ids: List[I64], event: String, args: List[IoValue]) -> Unit ! SocketIoError {
+	fun BroadcastEventMembers(
+		var self,
+		members: Map[I64, Bool],
+		event: String,
+		args: List[IoValue],
+	) -> Unit ! SocketIoError {
 		try self.ValidateEmitArgs(event, args)
+		let memberCount = members.Len()
+		if memberCount == 0 {
+			return .Ok(.())
+		}
 		let data = BuildEventData(event, args)
 		if !IoValueHasBinary(data) {
-			// Pure-text broadcast: group target Engine.IO sessions by namespace,
-			// encode each namespace packet once, and emit one BroadcastText command.
-			let groupNsps: List[String] = []
-			let groupSessions: List[List[I64]] = []
-			for id in ids {
+			// Pure-text broadcast: group target Engine.IO sessions by namespace with a single-namespace
+			// fast path and pre-sized session list, encode each namespace packet once, and emit BroadcastText.
+			var hasFirst = false
+			var firstNsp = ""
+			let firstSessions: List[I64] = List[I64].WithCapacity(memberCount)
+			var extraNsps: ?List[String] = .None
+			var extraSessions: ?List[List[I64]] = .None
+			for id, _ in members {
 				match self.ConnectedState(id) {
 					.Some(st) => {
-						var found: I64 = -1
-						var gi: I64 = 0
-						for gi < groupNsps.Len() {
-							if groupNsps[gi] == st.nsp {
-								found = gi
-								break
-							}
-							gi += 1
-						}
-						if found < 0 {
-							groupNsps.Push(st.nsp)
-							let sessList: List[I64] = [st.engineSession]
-							groupSessions.Push(sessList)
+						if !hasFirst {
+							hasFirst = true
+							firstNsp = st.nsp
+							firstSessions.Push(st.engineSession)
+						} else if st.nsp == firstNsp {
+							firstSessions.Push(st.engineSession)
 						} else {
-							groupSessions[found].Push(st.engineSession)
+							let nsps = match extraNsps {
+								.Some(l) => l
+								.None => {
+									let l: List[String] = []
+									extraNsps = .Some(l)
+									l
+								}
+							}
+							let sessGroups = match extraSessions {
+								.Some(l) => l
+								.None => {
+									let l: List[List[I64]] = []
+									extraSessions = .Some(l)
+									l
+								}
+							}
+							var found: I64 = -1
+							var gi: I64 = 0
+							for gi < nsps.Len() {
+								if nsps[gi] == st.nsp {
+									found = gi
+									break
+								}
+								gi += 1
+							}
+							if found < 0 {
+								nsps.Push(st.nsp)
+								let sessList: List[I64] = [st.engineSession]
+								sessGroups.Push(sessList)
+							} else {
+								sessGroups[found].Push(st.engineSession)
+							}
 						}
 					}
 					.None => {}
 				}
 			}
-			var g: I64 = 0
-			for g < groupNsps.Len() {
-				let pkt = SioPacket{
-					kind: .Event
-					nsp: groupNsps[g]
-					ackId: .None
-					data: data
+			if !hasFirst {
+				return .Ok(.())
+			}
+			let firstPkt = SioPacket{
+				kind: .Event
+				nsp: firstNsp
+				ackId: .None
+				data: data
+			}
+			let firstEnc = try self.EncodeForSend(firstPkt)
+			if firstEnc.1.Len() == 0 {
+				self.PushCommand(EngineIoCommand.BroadcastText{ sessions: firstSessions; text: firstEnc.0 })
+			} else {
+				for sess in firstSessions {
+					self.SendEncoded(sess, firstEnc)
 				}
-				let enc = try self.EncodeForSend(pkt)
-				if enc.1.Len() == 0 {
-					self.PushCommand(EngineIoCommand.BroadcastText{ sessions: groupSessions[g]; text: enc.0 })
-				} else {
-					for sess in groupSessions[g] {
-						self.SendEncoded(sess, enc)
+			}
+			match extraNsps {
+				.Some(nsps) => match extraSessions {
+					.Some(sessGroups) => {
+						var g: I64 = 0
+						for g < nsps.Len() {
+							let pkt = SioPacket{
+								kind: .Event
+								nsp: nsps[g]
+								ackId: .None
+								data: data
+							}
+							let enc = try self.EncodeForSend(pkt)
+							if enc.1.Len() == 0 {
+								self.PushCommand(EngineIoCommand.BroadcastText{ sessions: sessGroups[g]; text: enc.0 })
+							} else {
+								for sess in sessGroups[g] {
+									self.SendEncoded(sess, enc)
+								}
+							}
+							g += 1
+						}
 					}
+					.None => {}
 				}
-				g += 1
+				.None => {}
 			}
 			return .Ok(.())
 		}
 		let cacheNsps: List[String] = []
 		let cacheEncs: List[struct(String, List[List[U8]])] = []
-		for id in ids {
+		for id, _ in members {
 			match self.ConnectedState(id) {
 				.Some(st) => {
 					var found: I64 = -1
@@ -303,8 +364,7 @@ def SocketIoCore {
 			.Some(m) => m
 			.None => return .Ok(.())
 		}
-		let ids = members.Keys()
-		self.BroadcastEvent(ids, event, args)
+		self.BroadcastEventMembers(members, event, args)
 	}
 
 	pub fun EmitToNamespace(var self, nsp: String, event: String, args: List[IoValue]) -> Unit ! SocketIoError {
@@ -313,12 +373,8 @@ def SocketIoCore {
 		}
 		let members = match self.namespaces.Get(nsp) {
 			.Some(m) => m
-			.None => {
-				let m: Map[I64, Bool] = [:]
-				m
-			}
+			.None => return .Ok(.())
 		}
-		let ids = members.Keys()
-		self.BroadcastEvent(ids, event, args)
+		self.BroadcastEventMembers(members, event, args)
 	}
 }

@@ -33,7 +33,8 @@ struct PendingBinary {
 }
 
 fun BuildEventData(event: String, args: List[IoValue]) -> IoValue {
-	let items: List[IoValue] = [IoValue.Str(event)]
+	let items = List[IoValue].WithCapacity(args.Len() + 1)
+	items.Push(IoValue.Str(event))
 	var i: I64 = 0
 	for i < args.Len() {
 		items.Push(args[i])

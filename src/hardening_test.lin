@@ -122,3 +122,61 @@ fun TestConcurrentPacketCodecAndCoreRaceStress(t: ^testing.Test) {
 		wi += 1
 	}
 }
+
+@Test
+fun TestFastJsonBinaryPlaceholdersAndMultiNamespaceBroadcast(t: ^testing.Test) {
+	// 1. Canonical and reversed-key binary placeholders + out-of-range/unused rejection.
+	let att0: List[U8] = [0xDEu8, 0xADu8]
+	let att1: List[U8] = [0xBEu8, 0xEFu8]
+	let revWire = #"52-["ev",{"num":1,"_placeholder":true},{"_placeholder":true,"num":0}]"#
+	let decRev = t.AssertOk(DecodeSioPacket(revWire, [att0, att1], 8, 32))
+	match decRev.data {
+		.Arr(items) => {
+			t.Equal(items.Len(), 3)
+			match items[1] {
+				.Binary(b) => t.Equal(b[0], 0xBEu8)
+				_ => t.Fail("expected Binary at index 1")
+			}
+			match items[2] {
+				.Binary(b) => t.Equal(b[0], 0xDEu8)
+				_ => t.Fail("expected Binary at index 2")
+			}
+		}
+		_ => t.Fail("expected Arr")
+	}
+	// Out-of-range placeholder index rejected.
+	_ = t.AssertErr(DecodeSioPacket(#"51-["ev",{"_placeholder":true,"num":5}]"#, [att0], 8, 32))
+	// Duplicate placeholder leaving attachment 1 unused rejected.
+	_ = t.AssertErr(DecodeSioPacket(#"52-["ev",{"_placeholder":true,"num":0},{"_placeholder":true,"num":0}]"#, [att0, att1], 8, 32))
+
+	// 2. Large (>16-key) JSON object falls back cleanly to std.json and rejects duplicates.
+	let sb = StringBuilder.WithCapacity(256)
+	sb.AppendByte(b'{')
+	var k: I64 = 0
+	for k < 20 {
+		if k > 0 {
+			sb.AppendByte(b',')
+		}
+		sb.Append(#""k"#)
+		sb.AppendI64(k)
+		sb.Append(#"":"#)
+		sb.AppendI64(k)
+		k += 1
+	}
+	sb.AppendByte(b'}')
+	match t.AssertOk(ParseJson(sb.Build(), 32)) {
+		.Obj(entries) => t.Equal(entries.Len(), 20)
+		_ => t.Fail("expected 20-key Obj")
+	}
+
+	// 3. Multi-namespace room broadcast emits one BroadcastText per namespace.
+	var core = NewCore(t, SocketIoOptions.Default())
+	t.AssertOk(core.RegisterNamespace("/admin"))
+	let s1 = FeedConnect(t, var core, 1, "0")
+	let s2 = FeedConnect(t, var core, 2, "0/admin,")
+	t.AssertOk(core.Join(s1.0, "shared"))
+	t.AssertOk(core.Join(s2.0, "shared"))
+	t.AssertOk(core.EmitToRoom("shared", "notice", [IoValue.Float(-0.000001), IoValue.Str("hi")]))
+	let cmds = core.TakeEngineCommands()
+	t.Equal(cmds.Len(), 2)
+}
