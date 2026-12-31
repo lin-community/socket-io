@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     env:
-      LIN_VERSION: "0.22.0-rc.1"
+      LIN_VERSION: "0.22.0"
 
     steps:
       - name: Configure Git LF (Windows)
@@ -92,7 +92,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     env:
-      LIN_VERSION: "0.22.0-rc.1"
+      LIN_VERSION: "0.22.0"
 
     steps:
       - name: Configure Git LF (Windows)
