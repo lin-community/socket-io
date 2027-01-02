@@ -4,22 +4,22 @@ English | [简体中文](README.zh-CN.md)
 
 Pure-Lin Socket.IO protocol **v5** server event layer for Lin: namespaces, rooms, events, acknowledgement callbacks, and binary events. The protocol core (`SocketIoCore`) is a deterministic Sans-IO state machine — it takes `engine_io.EngineIoEvent` values plus a caller-supplied `nowMs`, and produces `engine_io.EngineIoCommand` values plus `SocketIoOutput` events. No IO, no clock, no globals in the core.
 
-- Package: `lin-community/socket-io` `0.1.6`
+- Package: `lin-community/socket-io` `0.1.10`
 - Lin: `>=0.22.0`
 - Dependency: `lin-community/engine-io >=0.1.4`, standard library (`std.json` strict parser, `std.rand`, `std.encoding`, `std.time`, `std.tls`)
 - Pure Lin: no FFI, no `unsafe`, no third-party native libraries
 - Protocol: Socket.IO protocol **v5** (`socket.io-client@4.x`, verified against `socket.io-client@4.8.1`) on Engine.IO protocol v4 (`engine.io-client@6.x`)
-- Recent updates (`0.1.5`–`0.1.6`): bounded backoff polling in the server backpressure loop, chunked `WriteJsonString` writing packet JSON directly into builders, and alignment with Lin `>=0.22.0`.
+- Recent updates (`0.1.8`–`0.1.10`): modular JSON codec (`iojson.lin`, `iojson_parse.lin`, `iojson_scan.lin`, `iojson_float.lin`), zero-slice packet decode with `U64` bitmask placeholder tracking, single-buffer binary packet encoding, direct room/namespace member broadcast, and Lin `0.22.0` GA alignment.
 
 ## Install
 
 ```toml
 [dependencies]
-"lin-community/socket-io" = ">=0.1.6"
+"lin-community/socket-io" = ">=0.1.10"
 ```
 
 ```bash
-lin add lin-community/socket-io --version ">=0.1.6"
+lin add lin-community/socket-io --version ">=0.1.10"
 ```
 
 ## Quick Start (High-Level `SocketIoServer`)
@@ -257,25 +257,25 @@ The JSON layer builds on `std.json.ParseWith` (strict RFC 8259) with recursive `
 
 ## Performance Baselines
 
-Measured on `aarch64-macos` with `Lin 0.22.0-rc.1` (errors/validation/limits always active; results accumulated into a kept sink; 100% safe pure Lin / zero `unsafe`):
+Measured on `aarch64-macos` with `Lin 0.22.0` (errors/validation/limits always active; results accumulated into a kept sink; 100% safe pure Lin / zero `unsafe`):
 
 ```bash
-lin bench . --samples 5 --time 200ms
+lin bench --opt speed --time 100ms --samples 3 .
 ```
 
-| Benchmark | `0.1.7` Baseline | `0.1.8` Optimized | Speedup | B/op | Allocs/op | Notes |
+| Benchmark | `0.1.9` Baseline | `0.1.10` Optimized | Delta | B/op | Allocs/op | Notes |
 | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| `BenchEncodeDecodeEventPacket` | `2.1 us` (`435 B / 7a`) | `1.4 us` | `1.50x` | `294 B` | `5` | Rotating 8 varied EVENT packets (nsp/ack), encode + strict decode |
-| `BenchBinaryPlaceholderExtract16` | `77.2 us` (`36.7 KB / 277a`) | `17.2 us` | `4.49x` | `7.8 KB` | `50` | 16 Binary values nested in objects: fused extract + placeholder decode |
-| `BenchCoreRoomBroadcast100Members` | `14.1 us` (`4.9 KB / 31a`) | `10.6 us` | `1.33x` | `1.5 KB` | `11` | Pure Sans-IO 100-member room broadcast (1 `BroadcastText`, zero Keys() copy) |
-| `BenchFormatFloatJsonSamples` | `303.4 ns` (`54 B / 3a`) | `194.3 ns` | `1.56x` | `16 B` | `1` | Rotating 8 floats across fixed/scientific paths (stack-formatted) |
-| `BenchJsonParseStringifyRoundTrip` | `6.2 us` (`2.6 KB / 24a`) | `2.5 us` | `2.48x` | `815 B` | `9` | 4 rotating nested JSON documents direct strict parse + stringify |
+| `BenchEncodeDecodeEventPacket` | `1.58 us` (`292 B / 5a`) | `1.3 us` | `-15.4%` | `289 B` | `5` | Rotating 8 varied EVENT packets (nsp/ack), zero-slice decode + strict parse |
+| `BenchBinaryPlaceholderExtract16` | `18.34 us` (`8.1 KB / 50a`) | `14.7 us` | `-19.8%` | `4.3 KB` | `38` | 16 nested Binary values: single-buffer encode + `U64` bitmask placeholder decode |
+| `BenchCoreRoomBroadcast100Members` | `11.00 us` (`1.5 KB / 11a`) | `3.8 us` | `-65.9%` | `1.3 KB` | `8` | Pure Sans-IO 100-member room broadcast (direct member iteration + text fast path) |
+| `BenchFormatFloatJsonSamples` | `229.65 ns` (`16 B / 1a`) | `150.2 ns` | `-34.6%` | `16 B` | `1` | Rotating 8 floats across fixed/scientific paths (2-digit pair table + branch pruning) |
+| `BenchJsonParseStringifyRoundTrip` | `2.64 us` (`822 B / 10a`) | `2.3 us` | `-13.2%` | `748 B` | `10` | 4 rotating nested JSON documents direct strict parse + stringify |
 
-Key `0.1.8` optimizations:
-- Direct strict RFC 8259 ASCII JSON-to-`IoValue` fast path with seamless `std.json.ParseWith` fallback on Unicode escapes, non-ASCII UTF-8, scientific/overflow numbers, >16-key objects, and syntax errors.
-- Fused single-pass binary placeholder extraction (`WriteJsonValueExtractBinary`) and direct placeholder substitution during binary packet decode (cutting `BenchBinaryPlaceholderExtract16` allocations from `277` to `50`).
-- Stack-allocated `@NoGC` `FormatFloatIntoBuf` with coarse power-of-10 scaling (`1` allocation for `FormatFloatJson`, `0` allocations inside `StringifyJson`).
-- Direct room-member map iteration and pre-sized single-namespace fast path in `BroadcastEventMembers`.
+Key `0.1.10` optimizations:
+- Zero-slice `DecodeSioPacket` / `ScanSioHeader` fast path (`TryFastParseJsonAt` / `TryFastParseJsonWithBinaryAt`) with `U64` bitmask placeholder tracking (`0` heap allocations for `used` tracking up to 64 attachments).
+- Single-buffer binary packet encoding in `EncodeSioPacket` (`CountIoBinaries` pre-sizes `attachments` and header+body `StringBuilder` once, eliminating intermediate `bodyStr` copy).
+- Direct room/namespace member metadata (`RoomMember` / `engineSession`) and `EncodeTextEventPacket` fast path eliminating 100 per-member `sockets.Get` lookups and `BuildEventData` copies on `BroadcastText`.
+- Two-digit `DIGIT_PAIRS` extraction and split exponent-range scaling in `@NoGC` `FormatFloatIntoBuf`, plus `@Cold` error paths and fast compact-JSON `SkipWs`.
 
 ## Testing & Interop
 
@@ -283,7 +283,7 @@ Key `0.1.8` optimizations:
 - **Layer 2 (adversarial)**: duplicate keys, malformed JSON/packets, invalid base64/polling, oversize packet flood (`TestStressOversizedAndBackpressureProtection`), oversized inbound text/binary and attachment byte budgets, unused/mismatched binary attachments, ack id > 2^53-1, namespace/room/event/args bounds, fuzz 5,000 random `MessageText` packets (`TestFuzzHandleEngineEvent`, seed 9) with post-fuzz usability assertions.
 - **Layer 3 (stress & race)**:
   - `TestStressSocketIoRoomBroadcastAndAck` (pure Sans-IO single-owner owner core simulating 6 clients): 6 clients join 3 rooms, 1,000 room broadcasts + 100 server ack-callback messages, mixed oversized/malformed/binary-without-pending malicious packets; asserts exactly 6,100 valid commands delivered (100% of valid messages), 100 ack outputs, controlled `badPackets` growth, room/ack cleanup, and `--race` green.
-  - `TestStressBoundedRoomFanout` (200 rounds × 6 members), `TestStressIntegrationConcurrentClients` (6 real concurrent WebSocket clients through `EngineIoServer` + pump, join + 20 ack-callback echo events each), and the integration tests below. `lin test --no-cache --race .` passes all 33 tests.
+  - `TestStressBoundedRoomFanout` (200 rounds × 6 members), `TestStressIntegrationConcurrentClients` (6 real concurrent WebSocket clients through `EngineIoServer` + pump, join + 20 ack-callback echo events each), and the integration tests below. `lin test --no-cache --race .` passes all 42 tests.
   - Backpressure/OOM protection: core enforces `maxPacketBytes` on inbound text and cumulative binary attachment bytes, `maxAttachments`, `maxArgs`, `maxEventNameLen`, `maxJsonDepth`; outbound encode checks text + attachments total before emitting any command; `EmitWithAck` does not consume ack ids on failed encode. Transport backpressure/queue overflow is owned by `engine-io`'s bounded channels; callers drain `TakeEngineCommands()`/`TakeOutputs()` each loop and should retry on `TrySend` `.Full`.
 - **Layer 4 (benchmarks)**: `socket_io_bench_test.lin` with the 5 `@Bench` cases above.
 - **Integration (`integration_test.lin`)**: `TestIntegrationConnectEventAckBinary` (WS direct: CONNECT response, event ack echo, binary event in/out), `TestIntegrationPollingTransport` (raw HTTP polling CONNECT/EVENT/ACK), `TestIntegrationUpgradeThenEvent` (polling handshake → WebSocket probe/upgrade → CONNECT/EVENT), `TestStressIntegrationConcurrentClients`.

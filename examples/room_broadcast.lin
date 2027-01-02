@@ -4,8 +4,7 @@
 //!   lin check --deny-warnings examples/room_broadcast.lin
 
 import engine_io { EngineIoEvent }
-// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-081 (hyphenated package name fails PKG009 for `import socket_io`).
-import src { IoValue; SocketIoCore; SocketIoOptions }
+import socket_io { IoValue; SocketIoCore; SocketIoOptions }
 
 pub fun Main() -> I64 {
 	var core = match SocketIoCore.New(SocketIoOptions.Default()) {
@@ -17,7 +16,7 @@ pub fun Main() -> I64 {
 	}
 
 	// Simulate two Engine.IO sessions connecting to default namespace "/"
-	var now: I64 = 0
+	let now: I64 = 0
 	let connect1 = EngineIoEvent.MessageText{ session: 1; text: "0" }
 	let connect2 = EngineIoEvent.MessageText{ session: 2; text: "0" }
 	let outs1 = core.HandleEngineEvent(connect1, now)

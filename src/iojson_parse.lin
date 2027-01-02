@@ -1,0 +1,368 @@
+//! Strict RFC 8259 JSON ASCII fast-path container parser and binary placeholder resolver.
+
+const PLACEHOLDER_PREFIX: Slice[U8] = b#""_placeholder":true,"num":"#
+
+@Inline
+fun CheckPlaceholderPair(phVal: IoValue, numVal: IoValue) -> ?I64 {
+	match phVal {
+		.Bool(b) => {
+			if !b {
+				return .None
+			}
+		}
+		_ => return .None
+	}
+	match numVal {
+		.Int(v) => .Some(v)
+		_ => .None
+	}
+}
+
+fun HasPlaceholderShape(entries: List[IoEntry]) -> ?I64 {
+	if entries.Len() != 2 {
+		return .None
+	}
+	let e0 = entries[0]
+	let e1 = entries[1]
+	if e0.key == "_placeholder" && e1.key == "num" {
+		return CheckPlaceholderPair(e0.val, e1.val)
+	}
+	if e0.key == "num" && e1.key == "_placeholder" {
+		return CheckPlaceholderPair(e1.val, e0.val)
+	}
+	.None
+}
+
+struct ParsedBinaryJson {
+	data: IoValue
+	allUsed: Bool
+}
+
+struct FastJsonParser {
+	src: String
+	raw: Slice[U8]
+	n: I64
+	pos: I64
+	maxDepth: I64
+	ok: Bool
+	resolveBinary: Bool
+	attachments: ?List[List[U8]]
+	attCount: I64
+	usedMask: U64
+}
+
+def FastJsonParser {
+	@Inline
+	fun TakeAttachment(var self, num: I64) -> ?IoValue {
+		let atts = match self.attachments {
+			.Some(a) => a
+			.None => return .None
+		}
+		if num < 0 || num >= self.attCount {
+			self.ok = false
+			return .None
+		}
+		self.usedMask = self.usedMask | (1u64 << (num as U64))
+		.Some(IoValue.Binary(atts[num]))
+	}
+
+	fun TryParseBinaryPlaceholderObj(var self) -> ?IoValue {
+		var p = self.pos
+		let n = self.n
+		let raw = self.raw
+		if n - p < 28 {
+			return .None
+		}
+		var i: I64 = 0
+		for i < 26 {
+			if raw[p + i] != PLACEHOLDER_PREFIX[i] {
+				return .None
+			}
+			i += 1
+		}
+		p += 26
+		if p >= n || raw[p] < b'0' || raw[p] > b'9' {
+			return .None
+		}
+		var num: I64 = 0
+		if raw[p] == b'0' {
+			p += 1
+			if p < n && raw[p] >= b'0' && raw[p] <= b'9' {
+				return .None
+			}
+		} else {
+			for p < n {
+				let b = raw[p]
+				if b < b'0' || b > b'9' {
+					break
+				}
+				if num > 100000000 {
+					return .None
+				}
+				num = num * 10 + (b - b'0') as I64
+				p += 1
+			}
+		}
+		if p >= n || raw[p] != b'}' {
+			return .None
+		}
+		match self.TakeAttachment(num) {
+			.Some(binVal) => {
+				self.pos = p + 1
+				.Some(binVal)
+			}
+			.None => .None
+		}
+	}
+
+	@Inline
+	fun ResolveObjPlaceholder(var self, entries: List[IoEntry]) -> IoValue {
+		if !self.resolveBinary || entries.Len() != 2 {
+			return IoValue.Obj(entries)
+		}
+		match HasPlaceholderShape(entries) {
+			.Some(num) => match self.TakeAttachment(num) {
+				.Some(binVal) => binVal
+				.None => {
+					self.ok = false
+					IoValue.Null
+				}
+			}
+			.None => IoValue.Obj(entries)
+		}
+	}
+
+	@Inline
+	fun HasDuplicateKey(self, entries: List[IoEntry], key: String) -> Bool {
+		let len = entries.Len()
+		if len == 0 {
+			return false
+		}
+		if len == 1 {
+			return entries[0].key == key
+		}
+		var di: I64 = 0
+		for di < len {
+			if entries[di].key == key {
+				return true
+			}
+			di += 1
+		}
+		false
+	}
+
+	fun ParseArray(var self, depth: I64) -> IoValue {
+		if depth >= self.maxDepth {
+			self.ok = false
+			return IoValue.Null
+		}
+		self.pos += 1
+		self.SkipWs()
+		if self.pos < self.n && self.raw[self.pos] == b']' {
+			self.pos += 1
+			return IoValue.Arr([])
+		}
+		var initCap: I64 = 4
+		if depth == 0 && self.resolveBinary && self.attCount > 3 {
+			initCap = if self.attCount + 1 <= 32 {
+				self.attCount + 1
+			} else {
+				32
+			}
+		}
+		let items: List[IoValue] = List[IoValue].WithCapacity(initCap)
+		for true {
+			let item = self.ParseValue(depth + 1)
+			if !self.ok {
+				return IoValue.Null
+			}
+			items.Push(item)
+			self.SkipWs()
+			if self.pos >= self.n {
+				self.ok = false
+				return IoValue.Null
+			}
+			let sep = self.raw[self.pos]
+			if sep == b',' {
+				self.pos += 1
+				continue
+			}
+			if sep == b']' {
+				self.pos += 1
+				return IoValue.Arr(items)
+			}
+			self.ok = false
+			return IoValue.Null
+		}
+		IoValue.Null
+	}
+
+	fun ParseObject(var self, depth: I64) -> IoValue {
+		if depth >= self.maxDepth {
+			self.ok = false
+			return IoValue.Null
+		}
+		self.pos += 1
+		self.SkipWs()
+		if self.pos < self.n && self.raw[self.pos] == b'}' {
+			self.pos += 1
+			return IoValue.Obj([])
+		}
+		if self.resolveBinary && self.pos + 27 < self.n && self.raw[self.pos] == b'"' &&
+				self.raw[self.pos + 1] == b'_' {
+			match self.TryParseBinaryPlaceholderObj() {
+				.Some(binVal) => return binVal
+				.None => {
+					if !self.ok {
+						return IoValue.Null
+					}
+				}
+			}
+		}
+		let entries: List[IoEntry] = List[IoEntry].WithCapacity(3)
+		for true {
+			self.SkipWs()
+			let key = self.ParseString()
+			if !self.ok || entries.Len() >= 16 || self.HasDuplicateKey(entries, key) {
+				self.ok = false
+				return IoValue.Null
+			}
+			self.SkipWs()
+			if self.pos >= self.n || self.raw[self.pos] != b':' {
+				self.ok = false
+				return IoValue.Null
+			}
+			self.pos += 1
+			let val = self.ParseValue(depth + 1)
+			if !self.ok {
+				return IoValue.Null
+			}
+			entries.Push(IoEntry{ key: key; val: val })
+			self.SkipWs()
+			if self.pos >= self.n {
+				self.ok = false
+				return IoValue.Null
+			}
+			let sep = self.raw[self.pos]
+			if sep == b',' {
+				self.pos += 1
+				continue
+			}
+			if sep == b'}' {
+				self.pos += 1
+				return self.ResolveObjPlaceholder(entries)
+			}
+			self.ok = false
+			return IoValue.Null
+		}
+		IoValue.Null
+	}
+
+	fun ParseValue(var self, depth: I64) -> IoValue {
+		self.SkipWs()
+		let p = self.pos
+		let n = self.n
+		if p >= n {
+			self.ok = false
+			return IoValue.Null
+		}
+		match self.raw[p] {
+			b'"' => IoValue.Str(self.ParseString())
+			b'[' => self.ParseArray(depth)
+			b'{' => self.ParseObject(depth)
+			b't' => {
+				if n - p >= 4 && self.raw[p + 1] == b'r' && self.raw[p + 2] == b'u' && self.raw[p + 3] == b'e' {
+					self.pos = p + 4
+					return IoValue.Bool(true)
+				}
+				self.ok = false
+				IoValue.Null
+			}
+			b'f' => {
+				if n - p >= 5 && self.raw[p + 1] == b'a' && self.raw[p + 2] == b'l' &&
+						self.raw[p + 3] == b's' && self.raw[p + 4] == b'e' {
+					self.pos = p + 5
+					return IoValue.Bool(false)
+				}
+				self.ok = false
+				IoValue.Null
+			}
+			b'n' => {
+				if n - p >= 4 && self.raw[p + 1] == b'u' && self.raw[p + 2] == b'l' && self.raw[p + 3] == b'l' {
+					self.pos = p + 4
+					return IoValue.Null
+				}
+				self.ok = false
+				IoValue.Null
+			}
+			_ => self.ParseNumber()
+		}
+	}
+}
+
+fun TryFastParseJsonAt(s: String, startPos: I64, maxDepth: I64) -> ?IoValue {
+	if maxDepth < 0 {
+		return .None
+	}
+	let raw = s.Bytes()
+	var parser = FastJsonParser{
+		src: s
+		raw: raw
+		n: raw.Len()
+		pos: startPos
+		maxDepth: maxDepth
+		ok: true
+		resolveBinary: false
+		attachments: .None
+		attCount: 0
+		usedMask: 0u64
+	}
+	let val = parser.ParseValue(0)
+	if !parser.ok {
+		return .None
+	}
+	parser.SkipWs()
+	if parser.pos != parser.n {
+		return .None
+	}
+	.Some(val)
+}
+
+fun TryFastParseJsonWithBinaryAt(
+	s: String,
+	startPos: I64,
+	maxDepth: I64,
+	attachments: List[List[U8]],
+) -> ?ParsedBinaryJson {
+	let attCount = attachments.Len()
+	if maxDepth < 0 || attCount <= 0 || attCount > 64 {
+		return .None
+	}
+	let raw = s.Bytes()
+	var parser = FastJsonParser{
+		src: s
+		raw: raw
+		n: raw.Len()
+		pos: startPos
+		maxDepth: maxDepth
+		ok: true
+		resolveBinary: true
+		attachments: .Some(attachments)
+		attCount: attCount
+		usedMask: 0u64
+	}
+	let val = parser.ParseValue(0)
+	if !parser.ok {
+		return .None
+	}
+	parser.SkipWs()
+	if parser.pos != parser.n {
+		return .None
+	}
+	let expectedMask: U64 = if attCount == 64 {
+		0xFFFFFFFFFFFFFFFFu64
+	} else {
+		(1u64 << (attCount as U64)) - 1u64
+	}
+	.Some(ParsedBinaryJson{ data: val; allUsed: parser.usedMask == expectedMask })
+}

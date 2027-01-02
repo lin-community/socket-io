@@ -11,6 +11,7 @@ pub struct SioHeader {
 	pub attachmentCount: I64
 }
 
+@Cold
 fun BadPacket(msg: String) -> SocketIoError {
 	SocketIoError.New(.BadPacket, msg)
 }
@@ -258,12 +259,10 @@ pub fun ScanSioHeader(text: String, maxAttachments: I64, maxDepth: I64) -> SioHe
 	let pref = try ScanSioPrefix(text, maxAttachments)
 	var data = IoValue.Null
 	if pref.jsonStart < text.Len() {
-		let rest = text.Slice(pref.jsonStart, text.Len())
-		let parsed = match ParseJson(rest, maxDepth) {
-			.Ok(v) => v
-			.Err(e) => return .Err(e)
+		data = match TryFastParseJsonAt(text, pref.jsonStart, maxDepth) {
+			.Some(v) => v
+			.None => try ParseJsonStdFallback(text.Slice(pref.jsonStart, text.Len()), maxDepth)
 		}
-		data = parsed
 	}
 	try ValidatePacketShape(pref.kind, pref.ackId, data)
 	.Ok(SioHeader{
@@ -273,41 +272,6 @@ pub fun ScanSioHeader(text: String, maxAttachments: I64, maxDepth: I64) -> SioHe
 		data: data
 		attachmentCount: pref.attachmentCount
 	})
-}
-
-fun HasPlaceholderShape(entries: List[IoEntry]) -> ?I64 {
-	if entries.Len() != 2 {
-		return .None
-	}
-	var hasPh = false
-	var hasNum = false
-	var num: I64 = 0
-	var i: I64 = 0
-	for i < 2 {
-		if entries[i].key == "_placeholder" {
-			match entries[i].val {
-				.Bool(b) => {
-					if !b {
-						return .None
-					}
-					hasPh = true
-				}
-				_ => return .None
-			}
-		} else if entries[i].key == "num" {
-			match entries[i].val {
-				.Int(v) => {
-					hasNum = true
-					num = v
-				}
-				_ => return .None
-			}
-		} else {
-			return .None
-		}
-		i += 1
-	}
-	if hasPh && hasNum { .Some(num) } else { .None }
 }
 
 fun ReplaceBinaryPlaceholders(v: IoValue, attachments: List[List[U8]], used: List[Bool]) -> IoValue ! SocketIoError {
@@ -356,8 +320,10 @@ pub fun DecodeSioPacket(
 	if !isBinary {
 		var data = IoValue.Null
 		if pref.jsonStart < text.Len() {
-			let rest = text.Slice(pref.jsonStart, text.Len())
-			data = try ParseJson(rest, maxDepth)
+			data = match TryFastParseJsonAt(text, pref.jsonStart, maxDepth) {
+				.Some(v) => v
+				.None => try ParseJsonStdFallback(text.Slice(pref.jsonStart, text.Len()), maxDepth)
+			}
 		}
 		try ValidatePacketShape(pref.kind, pref.ackId, data)
 		if attachments.Len() > 0 {
@@ -370,30 +336,19 @@ pub fun DecodeSioPacket(
 			data: data
 		})
 	}
-	// Fast single-pass parse + binary placeholder resolution when attachment count matches.
+	// Fast single-pass parse + binary placeholder resolution (zero slice & zero used-list alloc).
 	if pref.attachmentCount == attachments.Len() && pref.jsonStart < text.Len() {
-		let used = List[Bool].WithCapacity(attachments.Len())
-		var k: I64 = 0
-		for k < attachments.Len() {
-			used.Push(false)
-			k += 1
-		}
-		let rest = text.Slice(pref.jsonStart, text.Len())
-		match TryFastParseJsonWithBinary(rest, maxDepth, attachments, used) {
-			.Some(data) => {
-				try ValidatePacketShape(pref.kind, pref.ackId, data)
-				var u: I64 = 0
-				for u < used.Len() {
-					if !used[u] {
-						return .Err(BadPacket("unused binary attachment"))
-					}
-					u += 1
+		match TryFastParseJsonWithBinaryAt(text, pref.jsonStart, maxDepth, attachments) {
+			.Some(parsed) => {
+				try ValidatePacketShape(pref.kind, pref.ackId, parsed.data)
+				if !parsed.allUsed {
+					return .Err(BadPacket("unused binary attachment"))
 				}
 				return .Ok(SioPacket{
 					kind: pref.kind
 					nsp: pref.nsp
 					ackId: pref.ackId
-					data: data
+					data: parsed.data
 				})
 			}
 			.None => {}
@@ -425,14 +380,47 @@ pub fun DecodeSioPacket(
 	})
 }
 
+/// Encodes a pure-text EVENT packet directly without intermediate `BuildEventData` or attachment lists.
+fun EncodeTextEventPacket(nsp: String, ackId: ?U64, event: String, args: List[IoValue]) -> String ! SocketIoError {
+	try ValidateNsp(nsp)
+	match ackId {
+		.Some(id) => {
+			if id > MAX_ACK_ID_U64 {
+				return .Err(BadPacket("ack id exceeds 2^53-1"))
+			}
+		}
+		.None => {}
+	}
+	let sb = StringBuilder.WithCapacity(64 + event.Len() + nsp.Len())
+	sb.AppendByte(b'2')
+	if nsp != "/" {
+		sb.Append(nsp)
+		sb.AppendByte(b',')
+	}
+	match ackId {
+		.Some(id) => sb.AppendI64(id as I64)
+		.None => {}
+	}
+	sb.AppendByte(b'[')
+	WriteJsonString(sb, event)
+	var i: I64 = 0
+	for i < args.Len() {
+		sb.AppendByte(b',')
+		try WriteJsonValue(sb, args[i], 1)
+		i += 1
+	}
+	sb.AppendByte(b']')
+	.Ok(sb.Build())
+}
+
 /// Encodes a Socket.IO packet into its text form plus ordered binary attachments.
 /// `Binary` values inside EVENT/ACK payloads are replaced by `{"_placeholder":true,"num":i}`.
 pub fun EncodeSioPacket(p: SioPacket) -> struct(String, List[List[U8]]) ! SocketIoError {
 	try ValidateNsp(p.nsp)
 	try ValidatePacketShape(p.kind, p.ackId, p.data)
 	let allowBinary = p.kind == .Event || p.kind == .BinaryEvent || p.kind == .Ack || p.kind == .BinaryAck
-	let hasBinary = IoValueHasBinary(p.data)
-	if hasBinary {
+	let binCount = CountIoBinaries(p.data, 0)
+	if binCount > 0 {
 		if !allowBinary {
 			return .Err(BadPacket("binary value not allowed in this packet type"))
 		}
@@ -444,19 +432,17 @@ pub fun EncodeSioPacket(p: SioPacket) -> struct(String, List[List[U8]]) ! Socket
 			}
 			.None => {}
 		}
-		let attachments: List[List[U8]] = List[List[U8]].WithCapacity(4)
-		let bodySb = StringBuilder.WithCapacity(128)
-		try WriteJsonValueExtractBinary(bodySb, p.data, attachments, 0)
-		let bodyStr = bodySb.Build()
 		var effKind = p.kind
 		if effKind == .Event {
 			effKind = .BinaryEvent
 		} else if effKind == .Ack {
 			effKind = .BinaryAck
 		}
-		let sb = StringBuilder.WithCapacity(bodyStr.Len() + p.nsp.Len() + 24)
+		let attachments: List[List[U8]] = List[List[U8]].WithCapacity(binCount)
+		let estCap = 64 + binCount * 48 + p.nsp.Len()
+		let sb = StringBuilder.WithCapacity(if estCap <= 4096 { estCap } else { 4096 })
 		sb.AppendByte(KindToByte(effKind))
-		sb.AppendI64(attachments.Len() as I64)
+		sb.AppendI64(binCount)
 		sb.AppendByte(b'-')
 		if p.nsp != "/" {
 			sb.Append(p.nsp)
@@ -466,7 +452,7 @@ pub fun EncodeSioPacket(p: SioPacket) -> struct(String, List[List[U8]]) ! Socket
 			.Some(id) => sb.AppendI64(id as I64)
 			.None => {}
 		}
-		sb.Append(bodyStr)
+		try WriteJsonValueExtractBinary(sb, p.data, attachments, 0)
 		return .Ok(.(sb.Build(), attachments))
 	}
 	if p.kind == .BinaryEvent || p.kind == .BinaryAck {

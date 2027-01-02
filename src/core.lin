@@ -14,6 +14,11 @@ struct SocketState {
 	disconnected: Bool
 }
 
+struct RoomMember {
+	engineSession: I64
+	nsp: String
+}
+
 struct PendingAccept {
 	engineSession: I64
 	nsp: String
@@ -109,9 +114,9 @@ fun ExtractArrayArgs(data: IoValue) -> ?List[IoValue] {
 pub struct SocketIoCore {
 	opts: SocketIoOptions
 	sockets: Map[I64, SocketState]
-	namespaces: Map[String, Map[I64, Bool]]
+	namespaces: Map[String, Map[I64, I64]]
 	sessionToSockets: Map[I64, List[I64]]
-	rooms: Map[String, Map[I64, Bool]]
+	rooms: Map[String, Map[I64, RoomMember]]
 	socketRooms: Map[I64, Map[String, Bool]]
 	pendingAccept: Map[I64, PendingAccept]
 	pendingAcks: Map[I64, Map[I64, PendingAck]]
@@ -128,11 +133,11 @@ def SocketIoCore {
 	pub fun New(opts: SocketIoOptions) -> SocketIoCore ! SocketIoError {
 		try opts.Validate()
 		let sockets: Map[I64, SocketState] = [:]
-		let namespaces: Map[String, Map[I64, Bool]] = [:]
-		let defaultMembers: Map[I64, Bool] = [:]
+		let namespaces: Map[String, Map[I64, I64]] = [:]
+		let defaultMembers: Map[I64, I64] = [:]
 		namespaces.Set("/", defaultMembers)
 		let sessionToSockets: Map[I64, List[I64]] = [:]
-		let rooms: Map[String, Map[I64, Bool]] = [:]
+		let rooms: Map[String, Map[I64, RoomMember]] = [:]
 		let socketRooms: Map[I64, Map[String, Bool]] = [:]
 		let pendingAccept: Map[I64, PendingAccept] = [:]
 		let pendingAcks: Map[I64, Map[I64, PendingAck]] = [:]
@@ -166,7 +171,7 @@ def SocketIoCore {
 		if self.namespaces.Len() >= self.opts.maxNamespaces {
 			return .Err(SocketIoError.New(.Limit, "max namespaces exceeded"))
 		}
-		let members: Map[I64, Bool] = [:]
+		let members: Map[I64, I64] = [:]
 		self.namespaces.Set(nsp, members)
 		.Ok(.())
 	}

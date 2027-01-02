@@ -53,7 +53,7 @@ def SocketIoCore {
 		})
 		match self.namespaces.Get(nsp) {
 			.Some(members) => {
-				members.Set(socket, true)
+				members.Set(socket, session)
 				self.namespaces.Set(nsp, members)
 			}
 			.None => {}

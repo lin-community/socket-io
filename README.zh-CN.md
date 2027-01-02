@@ -4,22 +4,22 @@
 
 纯 Lin 实现的 Socket.IO 协议 **v5** 服务端事件层：命名空间、房间、事件、确认回调（ack）与二进制事件。协议核心（`SocketIoCore`）是确定性的 Sans-IO 状态机——只接收 `engine_io.EngineIoEvent` 与调用方传入的 `nowMs`，产出 `engine_io.EngineIoCommand` 与 `SocketIoOutput`；核心内无 IO、无时钟、无全局变量。
 
-- 包名：`lin-community/socket-io` `0.1.6`
+- 包名：`lin-community/socket-io` `0.1.10`
 - Lin 版本：`>=0.22.0`
 - 依赖：`lin-community/engine-io >=0.1.4`、标准库（`std.json` 严格解析、`std.rand`、`std.encoding`、`std.time`、`std.tls`）
 - 纯 Lin：无 FFI、无 `unsafe`、无第三方原生库
 - 协议：Socket.IO protocol **v5**（`socket.io-client@4.x`，已与 `socket.io-client@4.8.1` 互通验证），底层为 Engine.IO protocol v4（`engine.io-client@6.x`）
-- 近期更新（`0.1.5`–`0.1.6`）：服务端背压循环改用有界退避轮询、`WriteJsonString` 分块直写 builder 并完成 Lin `>=0.22.0` 适配。
+- 近期更新（`0.1.8`–`0.1.10`）：JSON 编解码模块化拆分（`iojson.lin`、`iojson_parse.lin`、`iojson_scan.lin`、`iojson_float.lin`）、零切片包解码与 `U64` 位掩码二进制占位符追踪、单缓冲区二进制包编码、房间/命名空间直通广播，并适配 Lin `0.22.0` GA。
 
 ## 安装
 
 ```toml
 [dependencies]
-"lin-community/socket-io" = ">=0.1.6"
+"lin-community/socket-io" = ">=0.1.10"
 ```
 
 ```bash
-lin add lin-community/socket-io --version ">=0.1.6"
+lin add lin-community/socket-io --version ">=0.1.10"
 ```
 
 ## 快速开始（高层 `SocketIoServer`）
@@ -257,25 +257,25 @@ JSON 层构建在 `std.json.ParseWith`（严格 RFC 8259）+ `IoValue` 递归转
 
 ## 性能基线
 
-在 `aarch64-macos`（`Lin 0.22.0-rc.1`，校验/限制始终生效；结果累加进 kept sink；100% 安全纯 Lin / 零 `unsafe`）下实测：
+在 `aarch64-macos`（`Lin 0.22.0`，校验/限制始终生效；结果累加进 kept sink；100% 安全纯 Lin / 零 `unsafe`）下实测：
 
 ```bash
-lin bench . --samples 5 --time 200ms
+lin bench --opt speed --time 100ms --samples 3 .
 ```
 
-| 基准 | `0.1.7` 基线 | `0.1.8` 优化后 | 加速比 | B/op | allocs/op | 说明 |
+| 基准 | `0.1.9` 基线 | `0.1.10` 优化后 | 变化 | B/op | allocs/op | 说明 |
 | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| `BenchEncodeDecodeEventPacket` | `2.1 us` (`435 B / 7a`) | `1.4 us` | `1.50x` | `294 B` | `5` | 轮转 8 组多样 EVENT 包（nsp/ack），编码 + 严格解码 |
-| `BenchBinaryPlaceholderExtract16` | `77.2 us` (`36.7 KB / 277a`) | `17.2 us` | `4.49x` | `7.8 KB` | `50` | 16 个嵌套对象内 Binary：融合抽离 + 解析期直替占位符 |
-| `BenchCoreRoomBroadcast100Members` | `14.1 us` (`4.9 KB / 31a`) | `10.6 us` | `1.33x` | `1.5 KB` | `11` | 纯 Sans-IO 100 成员房间广播（单条 `BroadcastText`，零 `Keys()` 拷贝） |
-| `BenchFormatFloatJsonSamples` | `303.4 ns` (`54 B / 3a`) | `194.3 ns` | `1.56x` | `16 B` | `1` | 轮转 8 个定点/科学计数浮点（栈缓冲区直写） |
-| `BenchJsonParseStringifyRoundTrip` | `6.2 us` (`2.6 KB / 24a`) | `2.5 us` | `2.48x` | `815 B` | `9` | 4 篇嵌套 JSON 文档直通解析 + 序列化 |
+| `BenchEncodeDecodeEventPacket` | `1.58 us` (`292 B / 5a`) | `1.3 us` | `-15.4%` | `289 B` | `5` | 轮转 8 组多样 EVENT 包（nsp/ack），零切片解码 + 严格解析 |
+| `BenchBinaryPlaceholderExtract16` | `18.34 us` (`8.1 KB / 50a`) | `14.7 us` | `-19.8%` | `4.3 KB` | `38` | 16 个嵌套 Binary：单缓冲区编码 + `U64` 位掩码占位符解码 |
+| `BenchCoreRoomBroadcast100Members` | `11.00 us` (`1.5 KB / 11a`) | `3.8 us` | `-65.9%` | `1.3 KB` | `8` | 纯 Sans-IO 100 成员房间广播（直通成员遍历 + 纯文本直写快速路径） |
+| `BenchFormatFloatJsonSamples` | `229.65 ns` (`16 B / 1a`) | `150.2 ns` | `-34.6%` | `16 B` | `1` | 轮转 8 个定点/科学计数浮点（双位查表 + 指数分支剪枝） |
+| `BenchJsonParseStringifyRoundTrip` | `2.64 us` (`822 B / 10a`) | `2.3 us` | `-13.2%` | `748 B` | `10` | 4 篇嵌套 JSON 文档直通解析 + 序列化 |
 
-`0.1.8` 核心优化：
-- 严格 RFC 8259 ASCII JSON 直通 `IoValue` 快速路径，遇到 Unicode 转义、非 ASCII UTF-8、科学计数/溢出数值、>16 键对象或语法错误时无缝回退 `std.json.ParseWith`。
-- 单趟融合二进制占位符抽离（`WriteJsonValueExtractBinary`）与解码期直替，将 `BenchBinaryPlaceholderExtract16` 分配次数从 `277` 降至 `50`。
-- `@NoGC` 栈缓冲区 `FormatFloatIntoBuf` 搭配粗粒度 10 的幂缩放（`FormatFloatJson` 仅 `1` 次分配，`StringifyJson` 内部 `0` 分配）。
-- `BroadcastEventMembers` 直接遍历房间成员 Map 并预分配单命名空间会话列表。
+`0.1.10` 核心优化：
+- `DecodeSioPacket` / `ScanSioHeader` 零切片快速路径（`TryFastParseJsonAt` / `TryFastParseJsonWithBinaryAt`）叠加 `U64` 位掩码占位符追踪（64 附件以内零 `used` 堆分配）。
+- `EncodeSioPacket` 单缓冲区二进制编码（`CountIoBinaries` 预估附件列表与头+体 `StringBuilder` 容量，消除中间 `bodyStr` 拷贝）。
+- 房间/命名空间成员缓存 `RoomMember` / `engineSession` 并新增 `EncodeTextEventPacket` 快速路径，消除广播热路径上 100 次 `sockets.Get` 查询与 `BuildEventData` 拷贝。
+- `@NoGC` `FormatFloatIntoBuf` 双位 `DIGIT_PAIRS` 提取与分半指数缩放，配合 `@Cold` 错误路径与紧凑 JSON 快速 `SkipWs`。
 
 ## 测试与互通
 
@@ -283,7 +283,7 @@ lin bench . --samples 5 --time 200ms
 - **Layer 2（对抗）**：重复键、畸形 JSON/包、非法 base64/polling、超限包洪泛（`TestStressOversizedAndBackpressureProtection`）、超大入站文本/二进制与附件累计字节预算、未使用/不匹配二进制附件、ack id > 2^53-1、命名空间/房间/事件/参数边界、5,000 条随机 `MessageText` fuzz（`TestFuzzHandleEngineEvent`，seed 9）并在 fuzz 后断言核心仍可用。
 - **Layer 3（压测与并发）**：
   - `TestStressSocketIoRoomBroadcastAndAck`（纯 Sans-IO 单 owner 核心模拟 6 客户端）：6 个客户端加入 3 个房间，触发 1,000 条房间广播 + 100 条带 ack 回调消息，并混入超大/畸形/无挂起二进制的恶意包；断言精确 6,100 条合法命令 100% 送达、100 条 Ack 输出、`badPackets` 受控增长、房间/ack 清理，并通过 `--race`。
-  - `TestStressBoundedRoomFanout`（200 轮 × 6 成员）、`TestStressIntegrationConcurrentClients`（6 个真实并发 WebSocket 客户端经 `EngineIoServer` + pump 进行 join 与每客户端 20 次 ack 回调 echo）、以及下列集成测试。`lin test --no-cache --race .` 33 个测试全绿。
+  - `TestStressBoundedRoomFanout`（200 轮 × 6 成员）、`TestStressIntegrationConcurrentClients`（6 个真实并发 WebSocket 客户端经 `EngineIoServer` + pump 进行 join 与每客户端 20 次 ack 回调 echo）、以及下列集成测试。`lin test --no-cache --race .` 42 个测试全绿。
   - 背压与防 OOM：核心对入站文本与累计二进制附件字节执行 `maxPacketBytes`，并限制 `maxAttachments`、`maxArgs`、`maxEventNameLen`、`maxJsonDepth`；出站编码在发送任何命令前校验 text+附件总字节；`EmitWithAck` 编码失败不消耗 ack id。传输层队列溢出由 `engine-io` 的有界通道负责；调用方每轮排空 `TakeEngineCommands()`/`TakeOutputs()`，并在 `TrySend` `.Full` 时重试或做有界丢弃。
 - **Layer 4（基准）**：`socket_io_bench_test.lin` 含上述 5 个 `@Bench`。
 - **集成（`integration_test.lin`）**：`TestIntegrationConnectEventAckBinary`（WS 直连：CONNECT 响应、event ack 回显、二进制事件往返）、`TestIntegrationPollingTransport`（原始 HTTP polling CONNECT/EVENT/ACK）、`TestIntegrationUpgradeThenEvent`（polling 握手 → WebSocket probe/upgrade → CONNECT/EVENT）、`TestStressIntegrationConcurrentClients`。

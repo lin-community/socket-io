@@ -1,0 +1,209 @@
+//! Scalar token scanners (whitespace, strings, numbers) for `FastJsonParser`.
+
+const POW10_F64: Array[F64, 16] = [
+	1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0,
+	10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0,
+	1000000000000000.0,
+]
+
+def FastJsonParser {
+	@Inline
+	fun SkipWs(var self) {
+		var p = self.pos
+		let n = self.n
+		let raw = self.raw
+		if p < n && raw[p] > b' ' {
+			return
+		}
+		for p < n {
+			let b = raw[p]
+			if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+				p += 1
+			} else {
+				break
+			}
+		}
+		self.pos = p
+	}
+
+	fun AppendEscapeByte(self, sb: StringBuilder, esc: U8) -> Bool {
+		match esc {
+			b'"' => sb.AppendByte(b'"')
+			b'\\' => sb.AppendByte(b'\\')
+			b'/' => sb.AppendByte(b'/')
+			b'b' => sb.AppendByte(0x08u8)
+			b'f' => sb.AppendByte(0x0Cu8)
+			b'n' => sb.AppendByte(b'\n')
+			b'r' => sb.AppendByte(b'\r')
+			b't' => sb.AppendByte(b'\t')
+			_ => return false
+		}
+		true
+	}
+
+	@Cold
+	fun ParseEscapedString(var self, start: I64, escPos: I64) -> String {
+		var p = escPos
+		let n = self.n
+		let raw = self.raw
+		let initCap = if n - start < 64 { n - start } else { 64 }
+		let sb = StringBuilder.WithCapacity(initCap)
+		if p > start {
+			sb.Append(self.src.Slice(start, p))
+		}
+		var chunkStart = p
+		for p < n {
+			let b = raw[p]
+			if b == b'"' {
+				if p > chunkStart {
+					sb.Append(self.src.Slice(chunkStart, p))
+				}
+				self.pos = p + 1
+				return sb.Build()
+			}
+			if b < 0x20u8 || b >= 0x80u8 {
+				self.ok = false
+				return ""
+			}
+			if b == b'\\' {
+				if p > chunkStart {
+					sb.Append(self.src.Slice(chunkStart, p))
+				}
+				p += 1
+				if p >= n || !self.AppendEscapeByte(sb, raw[p]) {
+					self.ok = false
+					return ""
+				}
+				p += 1
+				chunkStart = p
+				continue
+			}
+			p += 1
+		}
+		self.ok = false
+		""
+	}
+
+	fun ParseString(var self) -> String {
+		var p = self.pos
+		let n = self.n
+		let raw = self.raw
+		if p >= n || raw[p] != b'"' {
+			self.ok = false
+			return ""
+		}
+		p += 1
+		let start = p
+		for p < n {
+			let b = raw[p]
+			if b == b'"' {
+				self.pos = p + 1
+				if p == start {
+					return ""
+				}
+				return self.src.Slice(start, p)
+			}
+			if b == b'\\' {
+				return self.ParseEscapedString(start, p)
+			}
+			if b < 0x20u8 || b >= 0x80u8 {
+				self.ok = false
+				return ""
+			}
+			p += 1
+		}
+		self.ok = false
+		""
+	}
+
+	fun ParseFraction(var self, p0: I64, neg: Bool, intVal: I64, sigDigits: I64) -> IoValue {
+		var p = p0
+		let n = self.n
+		let raw = self.raw
+		if p >= n || raw[p] < b'0' || raw[p] > b'9' {
+			self.ok = false
+			return IoValue.Null
+		}
+		var combined = intVal
+		var totalDigits = sigDigits
+		var fracDigits: I64 = 0
+		for p < n {
+			let b = raw[p]
+			if b < b'0' || b > b'9' {
+				break
+			}
+			fracDigits += 1
+			if combined != 0 || b != b'0' {
+				totalDigits += 1
+			}
+			if totalDigits > 15 || fracDigits > 15 {
+				self.ok = false
+				return IoValue.Null
+			}
+			combined = combined * 10 + (b - b'0') as I64
+			p += 1
+		}
+		if p < n && (raw[p] == b'e' || raw[p] == b'E') {
+			self.ok = false
+			return IoValue.Null
+		}
+		if neg && combined == 0 {
+			self.ok = false
+			return IoValue.Null
+		}
+		self.pos = p
+		let f = combined as F64 / POW10_F64[fracDigits]
+		IoValue.Float(if neg { -f } else { f })
+	}
+
+	fun ParseNumber(var self) -> IoValue {
+		var p = self.pos
+		let n = self.n
+		let raw = self.raw
+		var neg = false
+		if p < n && raw[p] == b'-' {
+			neg = true
+			p += 1
+		}
+		if p >= n || raw[p] < b'0' || raw[p] > b'9' {
+			self.ok = false
+			return IoValue.Null
+		}
+		var intVal: I64 = 0
+		var sigDigits: I64 = 0
+		if raw[p] == b'0' {
+			p += 1
+			if p < n && raw[p] >= b'0' && raw[p] <= b'9' {
+				self.ok = false
+				return IoValue.Null
+			}
+		} else {
+			for p < n {
+				let b = raw[p]
+				if b < b'0' || b > b'9' {
+					break
+				}
+				if sigDigits >= 18 {
+					self.ok = false
+					return IoValue.Null
+				}
+				intVal = intVal * 10 + (b - b'0') as I64
+				sigDigits += 1
+				p += 1
+			}
+		}
+		if p < n && raw[p] == b'.' {
+			return self.ParseFraction(p + 1, neg, intVal, sigDigits)
+		}
+		if p < n && (raw[p] == b'e' || raw[p] == b'E') {
+			self.ok = false
+			return IoValue.Null
+		}
+		if neg && intVal == 0 {
+			self.ok = false
+			return IoValue.Null
+		}
+		self.pos = p
+		IoValue.Int(if neg { -intVal } else { intVal })
+	}
+}
